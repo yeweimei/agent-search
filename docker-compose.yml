@@ -90,42 +90,13 @@ services:
       retries: 5
     restart: unless-stopped
 
-  fetch-proxy:
-    build:
-      context: .
-      dockerfile: Dockerfile.proxy
-      args:
-        PYTHON_BASE_IMAGE: ${PYTHON_BASE_IMAGE:-python@sha256:9e01bf1ae5db7649a236da7be1e94ffbbbdd7a93f867dd0d8d5720d9e1f89fab}
-    container_name: agent-search-fetch-proxy
-    environment:
-      - FETCH_PROXY_MAX_CONCURRENT=64
-      - EGRESS_PROXY_HOST=172.30.0.40
-      - EGRESS_API_PORT=8890
-      - EGRESS_BROWSER_PORT=8891
-      - FETCH_PROXY_BROWSER_PORT=8887
-    networks:
-      agent-search:
-        ipv4_address: 172.30.0.31
-      fetch-internal:
-        ipv4_address: 172.29.0.21
-    read_only: true
-    tmpfs:
-      - /tmp:size=16m,noexec,nosuid
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    pids_limit: 64
-    mem_limit: 128m
-    cpus: 0.50
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/live',timeout=2)"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-    restart: unless-stopped
-
-  # Dynamic egress switch: 8889=search, 8890=api/content, 8891=browser,
-  # 8892=internal control/test endpoint. It never falls back to direct when
-  # an enabled upstream proxy fails.
+  # Combined validating fetch proxy + dynamic egress switch in one container:
+  #   8888=API fetch (validated), 8887=browser fetch (validated),
+  #   8889=search, 8890=api/content, 8891=browser (egress channels),
+  #   8892=internal control/test endpoint.
+  # The validating listeners forward to the egress channels over loopback
+  # (EGRESS_PROXY_HOST=127.0.0.1). Egress never falls back to direct when an
+  # enabled upstream proxy fails.
   egress-proxy:
     build:
       context: .
@@ -140,6 +111,9 @@ services:
       - EGRESS_BROWSER_PORT=8891
       - EGRESS_CONTROL_PORT=8892
       - EGRESS_MAX_CONCURRENT=128
+      - FETCH_PROXY_MAX_CONCURRENT=64
+      - FETCH_PROXY_BROWSER_PORT=8887
+      - EGRESS_PROXY_HOST=127.0.0.1
     dns:
       - 172.30.0.10
     volumes:
@@ -174,7 +148,7 @@ services:
     init: true
     environment:
       - BROWSER_LOCAL_RENDER_ENABLED=1
-      - BROWSER_PROXY_URL=http://fetch-proxy:8887
+      - BROWSER_PROXY_URL=http://egress-proxy:8887
       - BROWSER_MAX_CONCURRENT=2
       - HOME=/tmp/browser-home
       - XDG_CACHE_HOME=/tmp/browser-cache
@@ -182,7 +156,7 @@ services:
     depends_on:
       dns:
         condition: service_started
-      fetch-proxy:
+      egress-proxy:
         condition: service_healthy
     dns:
       - 172.29.0.10
@@ -208,35 +182,16 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # Host ingress terminator; the API itself remains on the internal network.
-  api-frontend:
-    image: ${SOCAT_IMAGE:-alpine/socat@sha256:44e7b87dfeddb0f999ce75eedfa140dc97ea5bf7decbd04b2cef6adb5cc331fe}
-    container_name: agent-search-api-frontend
-    command: ["-d", "TCP-LISTEN:3939,fork,reuseaddr", "TCP:api:3939"]
-    ports:
-      - "127.0.0.1:3939:3939"
-    networks:
-      agent-search:
-        ipv4_address: 172.30.0.32
-      fetch-internal:
-        ipv4_address: 172.29.0.24
-    depends_on:
-      api:
-        condition: service_healthy
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    pids_limit: 64
-    mem_limit: 32m
-    cpus: 0.25
-    restart: unless-stopped
-
   api:
     build:
       context: .
       args:
         PYTHON_BASE_IMAGE: ${PYTHON_BASE_IMAGE:-python@sha256:9e01bf1ae5db7649a236da7be1e94ffbbbdd7a93f867dd0d8d5720d9e1f89fab}
     container_name: agent-search-api
+    # Published directly by the API container (no socat sidecar). Change the
+    # host bind address if you want LAN/public exposure; docs cover both.
+    ports:
+      - "127.0.0.1:3939:3939"
     environment:
       - SEARXNG_URL=http://searxng:8080
       - CACHE_TTL=3600
@@ -245,10 +200,10 @@ services:
       - AGENT_SEARCH_TOKEN=${AGENT_SEARCH_TOKEN:-}
       - BROWSER_SERVICE_URL=http://browser:3941
       - BROWSER_SERVICE_MAX_CONCURRENT=2
-      - FETCH_PROXY_URL=http://fetch-proxy:8888
-      - HTTP_PROXY=http://fetch-proxy:8888
-      - HTTPS_PROXY=http://fetch-proxy:8888
-      - NO_PROXY=searxng,searxng-ctl,browser,localhost,127.0.0.1
+      - FETCH_PROXY_URL=http://egress-proxy:8888
+      - HTTP_PROXY=http://egress-proxy:8888
+      - HTTPS_PROXY=http://egress-proxy:8888
+      - NO_PROXY=searxng,searxng-ctl,egress-proxy,browser,localhost,127.0.0.1
       - NETWORK_ROUTE=direct
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
@@ -267,7 +222,7 @@ services:
         condition: service_started
       searxng:
         condition: service_started
-      fetch-proxy:
+      egress-proxy:
         condition: service_healthy
       browser:
         condition: service_healthy
@@ -277,6 +232,8 @@ services:
       - agent-search-data:/app/data
       - ./adapters:/app/adapters:ro
     networks:
+      agent-search:
+        ipv4_address: 172.30.0.25
       fetch-internal:
         ipv4_address: 172.29.0.23
     read_only: true

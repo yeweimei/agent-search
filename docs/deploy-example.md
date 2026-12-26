@@ -17,9 +17,10 @@ Reverse proxy (optional, HTTPS) ──► AgentSearch front port :3939
                                               │
                     ┌─────────────────────────┼─────────────────────────┐
                     ▼                         ▼                         ▼
-                 SearXNG                 fetch-proxy               browser
-                    │                         │                         │
-                    └──────────────► egress-proxy ◄────────────────────┘
+                 SearXNG                  egress-proxy             browser
+                    │                    (validating fetch          │
+                    │                     + egress switch)           │
+                    └────────────────────────►│◄─────────────────────┘
                                          │
                               ┌──────────┴──────────┐
                               ▼                     ▼
@@ -27,11 +28,13 @@ Reverse proxy (optional, HTTPS) ──► AgentSearch front port :3939
                        (optional, admin-set)   (only when disabled)
 ```
 
-`egress-proxy` exposes three independent channels:
+`egress-proxy` combines the validating fetch proxy (8888 API, 8887 browser)
+and the egress switch in one container; the validating listeners forward to
+the egress channels over loopback. It exposes three independent channels:
 
 - `search` — SearXNG search-engine traffic
 - `api` — API content fetching and direct provider calls
-- `browser` — browser rendering traffic, still validated by `fetch-proxy`
+- `browser` — browser rendering traffic, still validated by the fetch layer
 
 The master switch and channel switches are controlled from the admin panel and
 apply to the next connection without recreating SearXNG or the other services.
@@ -108,8 +111,7 @@ docker compose --project-name agentsearch ps
 
 The direct stack runs these services:
 
-- `api` — FastAPI application and admin panel backend
-- `api-frontend` — TCP front on `3939`
+- `api` — FastAPI application and admin panel backend; publishes port `3939` directly (no TCP-forwarder sidecar)
 - `searxng` — search backend
 - `searxng-ctl` — owns SearXNG's native `settings.yml` from `/web#searxng`:
   validates edits, writes a backup, restarts only the SearXNG container via the
@@ -120,17 +122,17 @@ The direct stack runs these services:
   `./searxng:/etc/searxng:rw`, `./searxng-backups:/app/backups:rw` (owned by
   the same UID/GID, mode `700`) and `/var/run/docker.sock` for container
   restarts. The API container never receives the Docker socket.
-- `fetch-proxy` — validating fetch proxy for API and browser traffic
+- `egress-proxy` — combined URL-validating fetch proxy (8888 API / 8887 browser) and dynamic egress switch (8889/8890/8891 + 8892 control)
 - `browser` — browser extraction service
-- `egress-proxy` — dynamic egress switch for the three channels
 - `dns` — CoreDNS for the isolated service networks
 
-If you publish the front port to all interfaces, make sure the host firewall and
-reverse proxy are the intended access-control layer:
+If you publish the front port to all interfaces, change the `api` service
+`ports` entry; make sure the host firewall and reverse proxy are the intended
+access-control layer:
 
 ```yaml
 services:
-  api-frontend:
+  api:
     ports:
       - "0.0.0.0:3939:3939"
 ```
@@ -170,7 +172,7 @@ https://<your-domain>/web
 ```
 
 The initial admin account is the one configured above. Change its password from
-the panel's overview page after login.
+the user menu (top right) after login.
 
 The legacy `AGENT_SEARCH_TOKEN` is seeded as a removable/enable-able token named
 `legacy-env`. This keeps existing API and MCP clients working while you roll out

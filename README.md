@@ -535,7 +535,7 @@ Environment variables (set in `docker-compose.yml` or `.env`):
 | `SEARXNG_IMAGE` | pinned SearXNG digest (2026.9.5) | SearXNG container image; override only after a live engine comparison on the candidate |
 | `PYTHON_BASE_IMAGE` | pinned Python digest | API Docker base image; override only when intentionally upgrading |
 | `COREDNS_IMAGE` | pinned CoreDNS digest | Private-stack DNS image |
-| `SOCAT_IMAGE` | pinned socat digest | Private-stack TCP forwarder image |
+| `SOCAT_IMAGE` | pinned socat digest | Legacy TCP forwarder image (no longer used: the `api` container publishes `3939` directly) |
 | `TOR_BASE_IMAGE` | pinned Debian digest | Private-stack Tor proxy base image |
 | `CACHE_TTL` | `3600` | Cache duration in seconds |
 | `RATE_LIMIT` | `60` | Max requests per minute |

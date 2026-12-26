@@ -2,7 +2,7 @@ ARG PYTHON_BASE_IMAGE=python@sha256:9e01bf1ae5db7649a236da7be1e94ffbbbdd7a93f867
 FROM ${PYTHON_BASE_IMAGE}
 
 WORKDIR /app
-COPY app/__init__.py app/egress_config.py app/egress_proxy.py ./app/
+COPY app/__init__.py app/egress_config.py app/egress_proxy.py app/fetch_proxy.py app/net_proxy.py ./app/
 
 # Keep the same unprivileged UID/GID as the API service so the read-only
 # agent-search-data volume (egress.json mode 0600) is readable by this process.
@@ -12,5 +12,5 @@ RUN groupadd --system --gid 10001 egressproxy \
 
 USER egressproxy
 ENV PYTHONUNBUFFERED=1
-EXPOSE 8889 8890 8891 8892
-CMD ["python", "-m", "app.egress_proxy"]
+EXPOSE 8888 8887 8889 8890 8891 8892
+CMD ["python", "-m", "app.net_proxy"]
