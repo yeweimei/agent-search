@@ -5,6 +5,21 @@ release. Use semantic version tags such as `v2.0.1`.
 
 ## Unreleased
 
+- Added a password-protected admin panel at `/web`: admin sessions with CSRF
+  protection, hashed multi-token management (create/enable/disable/rotate/
+  revoke), API/MCP guide, search and read tests, and dynamic egress proxy
+  controls that take effect without restarting SearXNG.
+- Added the SearXNG native settings tab (`/web#searxng`): global parameters,
+  per-engine native enable/weight/timeout editing, raw `settings.yml` editor
+  with secret redaction, automatic backups, manual backup, rollback and an
+  operation history. Edits are applied by the `searxng-ctl` sidecar: validate,
+  backup, atomic write, restart only SearXNG, health-check, auto-rollback.
+- Rebuilt the admin UI on a locally vendored Bootstrap 5.3 bundle (no CDN, no
+  build step) with a mobile offcanvas sidebar, responsive tables, toast/modal
+  feedback, hash routing, a global health banner and paginated engine lists.
+- Consolidated the direct-stack topology to six containers: the API publishes
+  `3939` directly (removed the socat forwarder), and the validating fetch proxy
+  is merged into the egress proxy container.
 - Pinned SearXNG to 2026.9.5 (sha256:55e1fa15a63ff04e79e213e6aa2837549877b0c6d60757cdb633ae9111cb5fea), repaired bundled engine mappings, and added offline container checks for both configurations. Live engines can still be blocked or rate-limited.
 - General search queries DuckDuckGo, Brave, and Bing together instead of stopping after enough Bing results. Web ranking now includes query-term coverage; scores remain heuristics, not accuracy estimates.
 - News requests preserve the specified engine list rather than adding other engines through a broad category. Live egress checks require a successfully executed network-denial probe.

@@ -38,3 +38,31 @@ PY
 
 create_settings "$ROOT_DIR/searxng/settings.example.yml" "$ROOT_DIR/searxng/settings.yml"
 create_settings "$ROOT_DIR/examples/settings.tor.yml" "$ROOT_DIR/searxng/settings.tor.yml"
+
+# Backups written by the optional searxng-ctl sidecar (SearXNG tab in /web).
+mkdir -p "$ROOT_DIR/searxng-backups"
+chmod 2775 "$ROOT_DIR/searxng-backups"
+
+SETTINGS_UID="$(stat -c '%u' "$ROOT_DIR/searxng/settings.yml")"
+SETTINGS_GID="$(stat -c '%g' "$ROOT_DIR/searxng/settings.yml")"
+BACKUP_GID="$(stat -c '%g' "$ROOT_DIR/searxng-backups")"
+DOCKER_SOCK_GID=""
+if [[ -S /var/run/docker.sock ]]; then
+  DOCKER_SOCK_GID="$(stat -c '%g' /var/run/docker.sock)"
+fi
+
+cat <<EOF
+
+SearXNG native settings tab (/web#searxng) uses the searxng-ctl sidecar.
+Add these values to your .env (adjust if your host differs):
+
+  SEARXNG_CONTROL_TOKEN=\$(openssl rand -hex 32)   # run the command to generate
+  SEARXNG_CTL_UID=${SETTINGS_UID}
+  SEARXNG_CTL_GID=${SETTINGS_GID}
+  SEARXNG_BACKUP_GID=${BACKUP_GID}
+  DOCKER_GROUP_GID=${DOCKER_SOCK_GID:-<gid of /var/run/docker.sock>}
+
+Owner of searxng/settings.yml: ${SETTINGS_UID}:${SETTINGS_GID}
+Backups directory: searxng-backups (mode 2775)
+Without SEARXNG_CONTROL_TOKEN the SearXNG settings tab is disabled (503).
+EOF

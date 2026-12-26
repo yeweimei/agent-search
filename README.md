@@ -257,6 +257,38 @@ See [docs/deploy-example.md](docs/deploy-example.md) for a sanitized end-to-end
 deployment example covering admin hash setup, multi-token migration, reverse
 proxy paths, MCP configuration, and the dynamic egress switch.
 
+### Deployment topology (direct stack)
+
+The default Compose stack runs six containers:
+
+| Service | Role |
+|---|---|
+| `api` | FastAPI app and admin panel; publishes `3939` directly (no TCP-forwarder sidecar) |
+| `searxng` | SearXNG search backend (native settings in `./searxng/settings.yml`) |
+| `egress-proxy` | Combined URL-validating fetch proxy (`8888` API / `8887` browser) and dynamic egress switch (`8889` search / `8890` API / `8891` browser / `8892` control). The validating listeners forward to the egress channels over loopback (`EGRESS_PROXY_HOST=127.0.0.1`) |
+| `browser` | Chromium rendering/extraction; isolated on the internal `fetch-internal` network (seccomp, only `SYS_CHROOT`, no direct egress) |
+| `dns` | CoreDNS resolver for the isolated workers; pins internal service names |
+| `searxng-ctl` | Owns SearXNG native `settings.yml` for the `/web#searxng` tab: validate, backup, atomic write, restart only the SearXNG container, health-check, auto-rollback. Internal network only, shared-token auth (`X-Control-Token`); the only container that receives `/var/run/docker.sock` (to restart the allow-listed SearXNG container) |
+
+Design notes:
+
+- The API container never receives the Docker socket. Only `searxng-ctl` can
+  restart `agent-search-searxng`, and only through Docker Engine API
+  `/containers/agent-search-searxng/restart`.
+- `searxng-ctl` runs as the owner of `searxng/settings.yml` (default
+  `SEARXNG_CTL_UID`/`SEARXNG_CTL_GID=977`), joins the host `docker` group
+  (`DOCKER_GROUP_GID`, default `994`) to open `docker.sock`, and joins the
+  group of `./searxng-backups` (`SEARXNG_BACKUP_GID`, default `1001`) to write
+  backups. Adjust those values in `.env` to match your host (`stat -c '%u:%g'
+  searxng/settings.yml`, `stat -c '%g' /var/run/docker.sock`) and create the
+  backups directory writable by the sidecar (`mkdir -p searxng-backups &&
+  chmod 2775 searxng-backups`).
+- Backup files live in `./searxng-backups` (default retention: 20), next to an
+  `audit.jsonl` operation log. Secret fields in the raw editor are redacted as
+  `__KEEP_EXISTING__` and preserved on save.
+- Saving settings normalizes `settings.yml` to standard YAML (comments are not
+  kept; the original file is always available in the backups).
+
 ## Quick examples
 
 ### Search with content extraction
@@ -552,6 +584,13 @@ Environment variables (set in `docker-compose.yml` or `.env`):
 | `TOKEN_PEPPER` | *(empty)* | Optional HMAC pepper for hashed API tokens; keep stable once tokens exist |
 | `EGRESS_BOOTSTRAP_ENABLED` | `false` | Seed the egress master switch on first startup |
 | `EGRESS_BOOTSTRAP_PROXY_URL` | *(empty)* | Seed upstream proxy URL, e.g. `http://<proxy-host>:<proxy-port>` |
+| `ADMIN_SESSION_TTL_SECONDS` | `43200` | Admin panel session lifetime in seconds |
+| `SEARXNG_CONTROL_URL` | `http://searxng-ctl:8099` (compose) | Sidecar URL used by the API for `/web/api/searxng/*`; empty disables the SearXNG native settings API with `503` |
+| `SEARXNG_CONTROL_TOKEN` | *(empty)* | Shared secret (`X-Control-Token`) between API and `searxng-ctl`; set a random 64-hex value to enable the SearXNG settings tab |
+| `SEARXNG_CTL_UID` / `SEARXNG_CTL_GID` | `977` | UID/GID the `searxng-ctl` sidecar runs as; must own `searxng/settings.yml` |
+| `DOCKER_GROUP_GID` | `994` | Host group GID of `/var/run/docker.sock`, granted to `searxng-ctl` (restart-only) |
+| `SEARXNG_BACKUP_GID` | `1001` | Group GID that can write `./searxng-backups` |
+| `SEARXNG_HEALTH_TIMEOUT` | `45` | Seconds `searxng-ctl` waits for `/healthz` + `/config` after restarting SearXNG |
 
 ## Limitations and security notes
 
@@ -563,6 +602,17 @@ Environment variables (set in `docker-compose.yml` or `.env`):
 - Content extraction validates the starting URL and every redirect hop before fetching redirected content, but fetched third-party pages are still untrusted and are scrubbed before being returned.
 - Google Cache is unreliable because public cache availability changes frequently.
 - The Tor/private stack is intentionally slower than direct search.
+- Editing native SearXNG settings from `/web#searxng` restarts only the
+  SearXNG container (brief search interruption, usually a few seconds). The
+  save flow validates the YAML, takes a backup, writes atomically and polls
+  SearXNG health; on failure it restores the previous file and restarts. Saved
+  files are normalized YAML (comments are not preserved; the pre-save backup
+  keeps the original).
+- `searxng-ctl` is the only container with `/var/run/docker.sock`. It runs as a
+  non-root user with the host `docker` group, no Linux capabilities, and can
+  only call the allow-listed SearXNG restart endpoint. If you change its
+  `searxng/settings.yml` ownership or `docker.sock` group, update
+  `SEARXNG_CTL_UID`/`SEARXNG_CTL_GID`/`DOCKER_GROUP_GID` in `.env`.
 
 ## Development
 

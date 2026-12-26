@@ -32,3 +32,6 @@ dns/
 .venv-mcp/
 .venv-dev/
 .audit_*.py
+
+# SearXNG native settings backups written by the searxng-ctl sidecar
+searxng-backups/

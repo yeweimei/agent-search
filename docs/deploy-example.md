@@ -105,6 +105,12 @@ With the repository's Compose definition, start the services and make sure the
 front port is reachable on the host:
 
 ```bash
+./scripts/prepare-searxng.sh
+# creates searxng/settings.yml and ./searxng-backups (mode 2775), and prints
+# the ownership values to put in .env:
+#   stat -c '%u:%g' searxng/settings.yml   -> SEARXNG_CTL_UID / SEARXNG_CTL_GID
+#   stat -c '%g' searxng-backups           -> SEARXNG_BACKUP_GID
+#   stat -c '%g' /var/run/docker.sock      -> DOCKER_GROUP_GID
 docker compose --project-name agentsearch up -d --build
 docker compose --project-name agentsearch ps
 ```
@@ -120,7 +126,7 @@ The direct stack runs these services:
   added capabilities, listens on the internal `fetch-internal` network only,
   and requires `X-Control-Token` (`SEARXNG_CONTROL_TOKEN`). Mounts:
   `./searxng:/etc/searxng:rw`, `./searxng-backups:/app/backups:rw` (owned by
-  the same UID/GID, mode `700`) and `/var/run/docker.sock` for container
+  the sidecar user, mode `2775` group-writable) and `/var/run/docker.sock` for container
   restarts. The API container never receives the Docker socket.
 - `egress-proxy` — combined URL-validating fetch proxy (8888 API / 8887 browser) and dynamic egress switch (8889/8890/8891 + 8892 control)
 - `browser` — browser extraction service
@@ -212,14 +218,61 @@ remote clients.
 
 ## 7. Engine management
 
-The `/web` Search Engines tab lists the live SearXNG catalog and manages which
-engines AgentSearch uses. It can disable an engine for AgentSearch, restore the
-default set, or inspect engines that are disabled in SearXNG itself.
+There are two layers, both available from `/web`:
 
-This first-layer management is stored in `agent-search-data` and applies to
-the next search without restarting SearXNG. It does not edit SearXNG's native
-`settings.yml` engine definitions, shortcuts, API keys, or custom engine
-blocks; those require the native SearXNG configuration and a SearXNG restart.
+### 7.1 AgentSearch layer (`搜索引擎` tab)
+
+The Search Engines tab lists the live SearXNG catalog and manages which engines
+AgentSearch uses. It can disable an engine for AgentSearch, restore the default
+set, or inspect engines that are disabled in SearXNG itself. It is stored in
+`agent-search-data` and applies to the next search without restarting SearXNG.
+It does not edit `settings.yml`; only natively enabled SearXNG engines can be
+toggled at this layer.
+
+### 7.2 SearXNG native layer (`SearXNG 配置` tab, `/web#searxng`)
+
+This tab edits SearXNG's native `searxng/settings.yml` through the internal
+`searxng-ctl` sidecar:
+
+- **Global parameters**: instance name, safe search, autocomplete engine,
+  default language, max page, `outgoing.request_timeout`,
+  `outgoing.max_request_timeout`, `server.limiter`, `server.image_proxy`
+- **Engine native settings**: paginated list of all live engines; native
+  enable/disable switch, weight, timeout; batch save (one restart); clear an
+  engine's override entry; filter by native enabled/disabled/overridden
+- **Raw YAML editor**: full `settings.yml`; secret fields (`secret_key`,
+  `api_key`, …) are shown as `__KEEP_EXISTING__` and preserved on save
+- **Backups & history**: automatic backup before every change, manual backup,
+  one-click rollback to any backup, and an operation log
+
+Every save runs the same safe pipeline: validate the YAML (JSON output format
+required, `server.secret_key` required, field types/ranges checked) → write a
+backup in `./searxng-backups` → atomically replace `settings.yml` (mode and
+owner preserved) → restart only `agent-search-searxng` through the Docker
+Engine API → poll `http://searxng:8080/healthz` and `/config` for up to
+`SEARXNG_HEALTH_TIMEOUT` seconds (default 45). If health never passes, the
+previous file is written back, SearXNG is restarted again, and the API returns
+`502` with a message saying whether the rollback recovered. A save whose
+content is unchanged does not restart SearXNG.
+
+Requirements:
+
+- `SEARXNG_CONTROL_TOKEN` in `.env` (shared secret between `api` and
+  `searxng-ctl`). Without it the SearXNG API returns `503`.
+- `SEARXNG_CTL_UID` / `SEARXNG_CTL_GID` must match the owner of
+  `searxng/settings.yml`; `DOCKER_GROUP_GID` must match the group of
+  `/var/run/docker.sock`; `SEARXNG_BACKUP_GID` must be able to write
+  `./searxng-backups`. `./scripts/prepare-searxng.sh` prints these values.
+- The sidecar runs non-root, has no Linux capabilities, is attached only to
+  the internal network, and only restarts the allow-listed SearXNG container.
+  The `api` container never receives `docker.sock`.
+
+Caveats:
+
+- Each save restarts SearXNG (usually a few seconds of search interruption).
+- Saved `settings.yml` is normalized YAML — comments are not preserved; the
+  pre-save backup keeps the original file.
+- Backups are retained (default 20) and can be restored from the same tab.
 
 ## 8. Egress proxy settings
 
@@ -243,3 +296,10 @@ stack. The control port is internal to the service network and is not published.
 - Review which upstream proxy is selected; an enabled proxy fails closed.
 - Back up the `agent-search-data` volume and the deployment `.env` before
   rotating tokens or rebuilding services.
+- Keep `SEARXNG_CONTROL_TOKEN` secret; it authorizes configuration changes and
+  SearXNG restarts on the internal `fetch-internal` network.
+- Keep `searxng-backups/` private (mode `2775`, owned by the sidecar user) and
+  back up `searxng/settings.yml` / `searxng-backups` before manual edits.
+- Only the `searxng-ctl` sidecar should join the host `docker` group. If a
+  different service needs `docker.sock`, give it a narrowly scoped helper
+  instead of the API container.
