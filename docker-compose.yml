@@ -46,6 +46,50 @@ services:
       dns:
         condition: service_started
 
+  # Owns SearXNG's native settings.yml: validate, backup, atomic write, then
+  # restart only agent-search-searxng and wait for health (auto-rollback on
+  # failure). Internal network only; runs as the settings.yml owner and reaches
+  # the Docker socket with the host's docker group GID (no root capabilities).
+  searxng-ctl:
+    build:
+      context: .
+      dockerfile: Dockerfile.searxngctl
+      args:
+        PYTHON_BASE_IMAGE: ${PYTHON_BASE_IMAGE:-python@sha256:9e01bf1ae5db7649a236da7be1e94ffbbbdd7a93f867dd0d8d5720d9e1f89fab}
+    container_name: agent-search-searxng-ctl
+    user: "${SEARXNG_CTL_UID:-977}:${SEARXNG_CTL_GID:-977}"
+    group_add:
+      - "${DOCKER_GROUP_GID:-994}"
+      - "${SEARXNG_BACKUP_GID:-1001}"
+    environment:
+      - SEARXNG_URL=http://searxng:8080
+      - SEARXNG_CONTAINER=agent-search-searxng
+      - SEARXNG_SETTINGS_PATH=/etc/searxng/settings.yml
+      - SEARXNG_BACKUP_DIR=/app/backups
+      - SEARXNG_CONTROL_TOKEN=${SEARXNG_CONTROL_TOKEN:-}
+      - SEARXNG_HEALTH_TIMEOUT=${SEARXNG_HEALTH_TIMEOUT:-45}
+    volumes:
+      - ./searxng:/etc/searxng:rw
+      - ./searxng-backups:/app/backups:rw
+      - /var/run/docker.sock:/var/run/docker.sock:rw
+    networks:
+      fetch-internal:
+        ipv4_address: 172.29.0.26
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.50
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/live',timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
   fetch-proxy:
     build:
       context: .
@@ -204,7 +248,7 @@ services:
       - FETCH_PROXY_URL=http://fetch-proxy:8888
       - HTTP_PROXY=http://fetch-proxy:8888
       - HTTPS_PROXY=http://fetch-proxy:8888
-      - NO_PROXY=searxng,browser,localhost,127.0.0.1
+      - NO_PROXY=searxng,searxng-ctl,browser,localhost,127.0.0.1
       - NETWORK_ROUTE=direct
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
@@ -212,6 +256,8 @@ services:
       - ADMIN_SESSION_TTL_SECONDS=${ADMIN_SESSION_TTL_SECONDS:-43200}
       - TOKEN_PEPPER=${TOKEN_PEPPER:-}
       - EGRESS_CONTROL_URL=http://172.29.0.40:8892
+      - SEARXNG_CONTROL_URL=http://searxng-ctl:8099
+      - SEARXNG_CONTROL_TOKEN=${SEARXNG_CONTROL_TOKEN:-}
       - EGRESS_BOOTSTRAP_ENABLED=${EGRESS_BOOTSTRAP_ENABLED:-false}
       - EGRESS_BOOTSTRAP_PROXY_URL=${EGRESS_BOOTSTRAP_PROXY_URL:-}
       - EGRESS_BOOTSTRAP_PROXY_USERNAME=${EGRESS_BOOTSTRAP_PROXY_USERNAME:-}

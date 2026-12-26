@@ -268,3 +268,54 @@ def test_admin_engine_preferences_filter_default_and_explicit_search(admin_env, 
     reset = client.post("/web/api/engines/reset", headers=headers)
     assert reset.status_code == 200
     assert all(e["agentsearch_enabled"] for e in reset.json()["engines"] if e["enabled"])
+
+
+def test_searxng_control_routes_proxy_and_validate(admin_env, monkeypatch) -> None:
+    client, _ = admin_env
+    csrf = _login(client)
+    headers = {"X-CSRF-Token": csrf}
+    calls: list[tuple] = []
+
+    async def fake_ctl(method, path, payload=None):
+        calls.append((method, path, payload))
+        return {"ok": True, "path": path, "payload": payload}
+
+    monkeypatch.setattr("app.admin.routes._searxng_ctl_request", fake_ctl)
+
+    assert client.get("/web/api/searxng/settings").json()["path"] == "/settings"
+
+    no_csrf = client.put("/web/api/searxng/global", json={"safe_search": 1})
+    assert no_csrf.status_code == 403
+
+    updated = client.put("/web/api/searxng/global", headers=headers, json={"safe_search": 1})
+    assert updated.status_code == 200
+    assert calls[-1] == ("PUT", "/settings/global", {"safe_search": 1})
+
+    empty_engines = client.put("/web/api/searxng/engines", headers=headers, json={"engines": {}})
+    assert empty_engines.status_code == 400
+    engines = client.put("/web/api/searxng/engines", headers=headers, json={"engines": {"bing": {"weight": 1}}})
+    assert engines.status_code == 200
+    assert calls[-1] == ("PUT", "/settings/engines", {"engines": {"bing": {"weight": 1}}})
+
+    raw = client.put("/web/api/searxng/raw", headers=headers, json={"yaml": "search: {formats: [json]}"})
+    assert raw.status_code == 200
+    assert calls[-1][1] == "/settings/raw"
+    empty_raw = client.put("/web/api/searxng/raw", headers=headers, json={"yaml": "  "})
+    assert empty_raw.status_code == 400
+
+    assert client.get("/web/api/searxng/backups").status_code == 200
+    assert client.post("/web/api/searxng/backups", headers=headers).status_code == 200
+    bad_name = client.post("/web/api/searxng/rollback", headers=headers, json={"name": "../x.yml"})
+    assert bad_name.status_code == 400
+    rollback = client.post("/web/api/searxng/rollback", headers=headers, json={"name": "settings-1.yml"})
+    assert rollback.status_code == 200
+    assert calls[-1] == ("POST", "/rollback", {"name": "settings-1.yml"})
+
+
+def test_searxng_control_route_reports_missing_config(admin_env, monkeypatch) -> None:
+    client, _ = admin_env
+    _login(client)
+    monkeypatch.delenv("SEARXNG_CONTROL_URL", raising=False)
+    response = client.get("/web/api/searxng/settings")
+    assert response.status_code == 503
+    assert "SEARXNG_CONTROL_URL" in response.json()["detail"]

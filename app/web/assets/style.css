@@ -221,3 +221,15 @@ pre.code-block {
 /* -------------------------------------------------------------- misc */
 .toast-container { z-index: 1090; }
 .min-w-0 { min-width: 0; }
+
+.sx-raw {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.55;
+  min-height: 300px;
+  white-space: pre;
+  overflow: auto;
+}
+.sx-engine-wrap { max-height: 60vh; overflow-y: auto; }
+.sx-engine-wrap thead th { position: sticky; top: 0; z-index: 1; box-shadow: inset 0 -1px 0 var(--as-line); }
+.sx-num { max-width: 96px; }

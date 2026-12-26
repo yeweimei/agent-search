@@ -501,3 +501,107 @@ async def test_proxy(
     except Exception:
         body = {"ok": False, "detail": response.text[:500]}
     return JSONResponse(status_code=response.status_code, content=body)
+
+
+# --------------------------------------------- SearXNG native settings (sidecar)
+async def _searxng_ctl_request(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+    """Call the internal searxng-ctl sidecar; it owns settings.yml and restarts."""
+    base_url = os.getenv("SEARXNG_CONTROL_URL", "").rstrip("/")
+    token = os.getenv("SEARXNG_CONTROL_TOKEN", "")
+    if not base_url:
+        raise HTTPException(status_code=503, detail="SearXNG 配置服务未启用：缺少 SEARXNG_CONTROL_URL")
+    if not token:
+        raise HTTPException(status_code=503, detail="SearXNG 配置服务未启用：缺少 SEARXNG_CONTROL_TOKEN")
+    timeout = httpx.Timeout(240.0, connect=5.0)
+    try:
+        async with httpx.AsyncClient(base_url=base_url, timeout=timeout, trust_env=False) as client:
+            response = await client.request(
+                method, path, json=payload, headers={"X-Control-Token": token}
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"SearXNG 配置服务不可达：{exc}") from exc
+
+    if response.status_code >= 400:
+        detail: Any = None
+        try:
+            body = response.json()
+            if isinstance(body, dict):
+                detail = body.get("detail")
+        except ValueError:
+            detail = None
+        if detail is None:
+            detail = response.text[:300] or f"配置服务返回 HTTP {response.status_code}"
+        status = response.status_code if response.status_code in {400, 401, 404, 409, 422, 502, 503} else 502
+        raise HTTPException(status_code=status, detail=detail)
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail="SearXNG 配置服务返回了无效 JSON") from exc
+
+
+async def _json_object(request: Request) -> dict[str, Any]:
+    try:
+        payload = await request.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    return payload
+
+
+@router.get("/searxng/settings")
+async def searxng_settings(session: dict = Depends(require_admin)) -> Any:
+    return await _searxng_ctl_request("GET", "/settings")
+
+
+@router.put("/searxng/global")
+async def searxng_update_global(request: Request, session: dict = Depends(require_admin)) -> Any:
+    require_csrf(request, session)
+    payload = await _json_object(request)
+    if not payload:
+        raise HTTPException(status_code=400, detail="没有需要更新的设置项")
+    return await _searxng_ctl_request("PUT", "/settings/global", payload)
+
+
+@router.put("/searxng/engines")
+async def searxng_update_engines(request: Request, session: dict = Depends(require_admin)) -> Any:
+    require_csrf(request, session)
+    payload = await _json_object(request)
+    changes = payload.get("engines")
+    if not isinstance(changes, dict) or not changes:
+        raise HTTPException(status_code=400, detail="engines 必须是非空对象：{引擎名: 补丁或 null}")
+    return await _searxng_ctl_request("PUT", "/settings/engines", {"engines": changes})
+
+
+@router.put("/searxng/raw")
+async def searxng_update_raw(request: Request, session: dict = Depends(require_admin)) -> Any:
+    require_csrf(request, session)
+    payload = await _json_object(request)
+    raw = payload.get("yaml")
+    if not isinstance(raw, str) or not raw.strip():
+        raise HTTPException(status_code=400, detail="yaml 不能为空")
+    body: dict[str, Any] = {"yaml": raw}
+    if isinstance(payload.get("note"), str):
+        body["note"] = payload["note"]
+    return await _searxng_ctl_request("PUT", "/settings/raw", body)
+
+
+@router.get("/searxng/backups")
+async def searxng_backups(session: dict = Depends(require_admin)) -> Any:
+    return await _searxng_ctl_request("GET", "/backups")
+
+
+@router.post("/searxng/backups")
+async def searxng_create_backup(request: Request, session: dict = Depends(require_admin)) -> Any:
+    require_csrf(request, session)
+    return await _searxng_ctl_request("POST", "/backups", {})
+
+
+@router.post("/searxng/rollback")
+async def searxng_rollback(request: Request, session: dict = Depends(require_admin)) -> Any:
+    require_csrf(request, session)
+    payload = await _json_object(request)
+    name = payload.get("name")
+    if not isinstance(name, str) or not name.strip() or "/" in name or "\\" in name or ".." in name:
+        raise HTTPException(status_code=400, detail="备份文件名无效")
+    return await _searxng_ctl_request("POST", "/rollback", {"name": name.strip()})

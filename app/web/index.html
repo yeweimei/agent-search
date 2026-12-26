@@ -66,6 +66,7 @@
             <button class="nav-link nav-item text-start" data-tab="guide">调用指南</button>
             <div class="nav-group-label">配置</div>
             <button class="nav-link nav-item text-start" data-tab="engines">搜索引擎</button>
+            <button class="nav-link nav-item text-start" data-tab="searxng">SearXNG 配置</button>
             <button class="nav-link nav-item text-start" data-tab="proxy">代理设置</button>
             <div class="nav-group-label">调试</div>
             <button class="nav-link nav-item text-start" data-tab="search">搜索测试</button>
@@ -159,13 +160,143 @@
                 </div>
               </div>
               <div id="engine-summary" class="d-flex flex-wrap gap-2 mt-3"></div>
-              <p class="small text-secondary mt-2 mb-0">这是 AgentSearch 层的启用/禁用，不修改 SearXNG 原生 settings.yml；API Key、自定义引擎等原生配置需后续高级配置功能。</p>
+              <p class="small text-secondary mt-2 mb-0">这是 AgentSearch 层的启用/禁用，不修改 SearXNG 原生 settings.yml。如需在原生层启用/禁用引擎、调整权重/超时或编辑高级配置，请到 <a href="#searxng">SearXNG 配置</a>。</p>
             </div>
           </div>
           <div class="card">
             <div class="card-body p-0">
               <div id="engine-table-wrap" class="table-responsive engine-table-wrap p-3 text-secondary">加载中...</div>
               <div id="engine-pagination" class="d-flex flex-wrap justify-content-between align-items-center gap-2 px-3 py-2 border-top"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-searxng" class="tab-panel d-none">
+          <div class="page-head">
+            <div><h1 class="h4 mb-1">SearXNG 配置</h1><p class="text-secondary small mb-0">直接管理 SearXNG 原生 settings.yml：全局参数、引擎原生启用/权重/超时、原始配置与备份回滚。</p></div>
+            <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadSearxngSettings()">刷新</button>
+          </div>
+          <div class="alert alert-warning small" role="alert">
+            保存任何修改都会重启 SearXNG 容器并等待健康检查（通常 10–30 秒，期间搜索会短暂不可用）；每次修改前自动备份，健康检查失败会自动回滚到修改前的配置。
+          </div>
+          <div id="sx-action-status" class="alert d-none small mb-3" role="status"></div>
+
+          <div class="card mb-3">
+            <div class="card-body">
+              <h2 class="h6 mb-3">全局参数</h2>
+              <div class="row g-3">
+                <div class="col-12 col-md-6">
+                  <label class="form-label small" for="sx-instance-name">实例名称</label>
+                  <input id="sx-instance-name" class="form-control" maxlength="120">
+                </div>
+                <div class="col-6 col-md-3">
+                  <label class="form-label small" for="sx-safe-search">安全搜索</label>
+                  <select id="sx-safe-search" class="form-select">
+                    <option value="0">关闭 (0)</option>
+                    <option value="1">中等 (1)</option>
+                    <option value="2">严格 (2)</option>
+                  </select>
+                </div>
+                <div class="col-6 col-md-3">
+                  <label class="form-label small" for="sx-default-lang">默认语言</label>
+                  <input id="sx-default-lang" class="form-control" placeholder="en / all / zh-CN">
+                </div>
+                <div class="col-12 col-md-4">
+                  <label class="form-label small" for="sx-autocomplete">自动补全引擎</label>
+                  <input id="sx-autocomplete" class="form-control" placeholder="留空表示关闭（如 google、duckduckgo）">
+                </div>
+                <div class="col-6 col-md-2">
+                  <label class="form-label small" for="sx-max-page">最大页数</label>
+                  <input id="sx-max-page" class="form-control" type="number" min="1" max="100" placeholder="默认">
+                </div>
+                <div class="col-6 col-md-3">
+                  <label class="form-label small" for="sx-request-timeout">请求超时（秒）</label>
+                  <input id="sx-request-timeout" class="form-control" type="number" min="0.1" max="120" step="0.1" placeholder="默认">
+                </div>
+                <div class="col-6 col-md-3">
+                  <label class="form-label small" for="sx-max-request-timeout">最长超时（秒）</label>
+                  <input id="sx-max-request-timeout" class="form-control" type="number" min="0.1" max="300" step="0.1" placeholder="默认">
+                </div>
+                <div class="col-6 col-md-3 d-flex align-items-end">
+                  <div class="form-check form-switch mb-2">
+                    <input class="form-check-input" type="checkbox" role="switch" id="sx-limiter">
+                    <label class="form-check-label small" for="sx-limiter">限流器 limiter</label>
+                  </div>
+                </div>
+                <div class="col-6 col-md-3 d-flex align-items-end">
+                  <div class="form-check form-switch mb-2">
+                    <input class="form-check-input" type="checkbox" role="switch" id="sx-image-proxy">
+                    <label class="form-check-label small" for="sx-image-proxy">图片代理 image_proxy</label>
+                  </div>
+                </div>
+              </div>
+              <div class="d-flex align-items-center gap-2 mt-3 flex-wrap">
+                <button id="sx-global-save" class="btn btn-primary" type="button" onclick="saveSearxngGlobal()">保存全局参数</button>
+                <span id="sx-global-status" class="small text-secondary"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card mb-3">
+            <div class="card-body">
+              <h2 class="h6 mb-1">引擎原生配置</h2>
+              <p class="small text-secondary mb-3">修改原生启用、权重或超时；可一次改多个后统一保存（只重启一次）。权重留空表示使用默认值。</p>
+              <div class="row g-2 align-items-end mb-2">
+                <div class="col-12 col-md-4">
+                  <label class="form-label small" for="sx-engine-filter">搜索</label>
+                  <input id="sx-engine-filter" class="form-control" placeholder="名称、快捷键或分类">
+                </div>
+                <div class="col-6 col-md-3">
+                  <label class="form-label small" for="sx-engine-status">筛选</label>
+                  <select id="sx-engine-status" class="form-select">
+                    <option value="all">全部引擎</option>
+                    <option value="enabled">原生已启用</option>
+                    <option value="disabled">原生未启用</option>
+                    <option value="overridden">settings.yml 中有覆盖</option>
+                  </select>
+                </div>
+                <div class="col-12 col-md-5">
+                  <div class="d-flex gap-2">
+                    <button id="sx-engines-save" class="btn btn-primary flex-grow-1" type="button" onclick="saveSearxngEngines()" disabled>保存引擎配置</button>
+                    <button id="sx-engines-cancel" class="btn btn-outline-secondary" type="button" onclick="resetSxDirty()" disabled>放弃修改</button>
+                  </div>
+                </div>
+              </div>
+              <div id="sx-engines-status" class="small text-secondary mb-2"></div>
+              <div id="sx-engine-table-wrap" class="table-responsive sx-engine-wrap">加载中...</div>
+              <div id="sx-engine-pagination" class="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2 border-top"></div>
+            </div>
+          </div>
+
+          <div class="card mb-3">
+            <div class="card-body">
+              <h2 class="h6 mb-1">原始 settings.yml（高级）</h2>
+              <p class="small text-secondary mb-3">直接编辑完整 YAML。密钥字段显示为 <span class="mono">__KEEP_EXISTING__</span>，保存时保持原值不变；保存后会规范化为标准 YAML 格式（注释不保留）。</p>
+              <textarea id="sx-raw" class="form-control font-monospace sx-raw" rows="16" spellcheck="false" autocomplete="off" aria-label="settings.yml 原始内容"></textarea>
+              <div class="row g-2 mt-2 align-items-end">
+                <div class="col-12 col-md-6">
+                  <label class="form-label small" for="sx-raw-note">修改备注（可选）</label>
+                  <input id="sx-raw-note" class="form-control" maxlength="120" placeholder="例如：启用 wikipedia 引擎">
+                </div>
+                <div class="col-12 col-md-6">
+                  <div class="d-flex gap-2 flex-wrap">
+                    <button id="sx-raw-save" class="btn btn-outline-danger" type="button" onclick="saveSearxngRaw()">校验并保存原始配置</button>
+                    <button class="btn btn-outline-secondary" type="button" onclick="loadSearxngSettings()">重新载入</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-body">
+              <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                <h2 class="h6 mb-0">备份与操作记录</h2>
+                <button class="btn btn-sm btn-outline-secondary" type="button" onclick="createSearxngBackup()">立即备份</button>
+              </div>
+              <div id="sx-backups-wrap" class="small">加载中...</div>
+              <h3 class="h6 mt-3 mb-2">最近操作</h3>
+              <div id="sx-history-wrap" class="small text-secondary">加载中...</div>
             </div>
           </div>
         </section>

@@ -81,6 +81,14 @@ EGRESS_BOOTSTRAP_ENABLED=true
 EGRESS_BOOTSTRAP_PROXY_URL=http://<proxy-host>:<proxy-port>
 EGRESS_BOOTSTRAP_PROXY_USERNAME=
 EGRESS_BOOTSTRAP_PROXY_PASSWORD=
+
+# Shared secret between the API container and the searxng-ctl sidecar.
+# Generate with: openssl rand -hex 32
+SEARXNG_CONTROL_TOKEN='<random-64-hex>'
+
+# Optional ownership/docker-group defaults for the searxng-ctl sidecar:
+# SEARXNG_CTL_UID, SEARXNG_CTL_GID (owner of searxng/settings.yml) and
+# DOCKER_GROUP_GID (host group that owns /var/run/docker.sock).
 ```
 
 For an HTTP/HTTPS upstream proxy, the bootstrap URL must use `http://` and the
@@ -103,6 +111,15 @@ The direct stack runs these services:
 - `api` — FastAPI application and admin panel backend
 - `api-frontend` — TCP front on `3939`
 - `searxng` — search backend
+- `searxng-ctl` — owns SearXNG's native `settings.yml` from `/web#searxng`:
+  validates edits, writes a backup, restarts only the SearXNG container via the
+  Docker Engine API and waits for health; failure automatically restores the
+  previous file and restarts again. It runs as the `settings.yml` owner with no
+  added capabilities, listens on the internal `fetch-internal` network only,
+  and requires `X-Control-Token` (`SEARXNG_CONTROL_TOKEN`). Mounts:
+  `./searxng:/etc/searxng:rw`, `./searxng-backups:/app/backups:rw` (owned by
+  the same UID/GID, mode `700`) and `/var/run/docker.sock` for container
+  restarts. The API container never receives the Docker socket.
 - `fetch-proxy` — validating fetch proxy for API and browser traffic
 - `browser` — browser extraction service
 - `egress-proxy` — dynamic egress switch for the three channels

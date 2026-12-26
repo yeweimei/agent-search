@@ -1,6 +1,6 @@
 /* AgentSearch admin panel — vanilla JS + Bootstrap 5 components (vendored). */
 (() => {
-  const TABS = ['overview', 'tokens', 'engines', 'search', 'read', 'proxy', 'guide'];
+  const TABS = ['overview', 'tokens', 'engines', 'searxng', 'search', 'read', 'proxy', 'guide'];
   const STATUS_MAP = {
     healthy: ['正常', 'success'],
     degraded: ['降级', 'warning'],
@@ -15,6 +15,11 @@
     engines: null,
     enginePage: 1,
     enginePageSize: 20,
+    sx: null,
+    sxEngines: [],
+    sxDirty: {},
+    sxEnginePage: 1,
+    sxBusy: false,
     overview: null,
     bannerAt: 0,
   };
@@ -137,7 +142,15 @@
     }
     if (!response.ok) {
       const detail = body && (body.detail || body.error || body.message);
-      throw new Error(typeof detail === 'string' ? detail : `请求失败 (${response.status})`);
+      let message;
+      if (typeof detail === 'string') message = detail;
+      else if (detail && typeof detail === 'object' && typeof detail.message === 'string') message = detail.message;
+      else if (detail !== undefined && detail !== null) message = JSON.stringify(detail);
+      else message = `请求失败 (${response.status})`;
+      const err = new Error(message);
+      err.status = response.status;
+      err.detail = detail;
+      throw err;
     }
     return body;
   }
@@ -173,6 +186,7 @@
     else refreshHealthBanner();
     if (tab === 'tokens') loadTokens();
     if (tab === 'engines') loadEngines();
+    if (tab === 'searxng') loadSearxngPage();
     if (tab === 'proxy') loadProxy();
     if (tab === 'guide') renderGuide();
     closeMobileSidebar();
@@ -805,6 +819,394 @@
     toast('已复制到剪贴板');
   }
 
+  // ---------------------------------------------------------- searxng native
+  function sxStatus(message, kind = 'info') {
+    const el = $('sx-action-status');
+    if (!message) { el.className = 'alert d-none small mb-3'; el.textContent = ''; return; }
+    const cls = kind === 'danger' ? 'alert-danger' : kind === 'success' ? 'alert-success' : 'alert-info';
+    el.className = `alert ${cls} small mb-3`;
+    el.textContent = message;
+  }
+
+  function sxDirtyCount() { return Object.keys(state.sxDirty || {}).length; }
+
+  function setSxBusy(busy) {
+    state.sxBusy = busy;
+    ['sx-global-save', 'sx-raw-save'].forEach(id => { if ($(id)) $(id).disabled = busy; });
+    if ($('sx-engines-save')) $('sx-engines-save').disabled = busy || !sxDirtyCount();
+    if ($('sx-engines-cancel')) $('sx-engines-cancel').disabled = busy || !sxDirtyCount();
+  }
+
+  function applySxSettings(settings, engineList) {
+    state.sx = settings;
+    state.sxEngines = engineList;
+    state.sxDirty = {};
+    state.sxEnginePage = 1;
+    const g = settings.global || {};
+    $('sx-instance-name').value = g.instance_name ?? '';
+    $('sx-safe-search').value = String(g.safe_search ?? 0);
+    $('sx-autocomplete').value = g.autocomplete ?? '';
+    $('sx-default-lang').value = g.default_lang ?? '';
+    $('sx-max-page').value = g.max_page ?? '';
+    $('sx-request-timeout').value = g.request_timeout ?? '';
+    $('sx-max-request-timeout').value = g.max_request_timeout ?? '';
+    $('sx-limiter').checked = !!g.limiter;
+    $('sx-image-proxy').checked = !!g.image_proxy;
+    $('sx-raw').value = settings.raw || '';
+    renderSxEngineTable();
+  }
+
+  async function loadSearxngPage() {
+    setSxBusy(true);
+    sxStatus('正在读取 SearXNG 配置…');
+    try {
+      const [settings, engines] = await Promise.all([api('/searxng/settings'), api('/engines')]);
+      applySxSettings(settings, engines.engines || []);
+      sxStatus('');
+    } catch (err) {
+      sxStatus(`读取失败：${err.message}`, 'danger');
+    } finally {
+      setSxBusy(false);
+    }
+    await loadSearxngBackups();
+  }
+
+  async function loadSearxngSettings() {
+    setSxBusy(true);
+    sxStatus('正在重新读取 SearXNG 配置…');
+    try {
+      const [settings, engines] = await Promise.all([api('/searxng/settings'), api('/engines')]);
+      applySxSettings(settings, engines.engines || []);
+      sxStatus('');
+    } catch (err) {
+      sxStatus(`读取失败：${err.message}`, 'danger');
+    } finally {
+      setSxBusy(false);
+    }
+  }
+
+  async function refreshSxAfterApply(silent = false) {
+    try {
+      const [settings, engines, backups] = await Promise.all([
+        api('/searxng/settings'), api('/engines'), api('/searxng/backups'),
+      ]);
+      applySxSettings(settings, engines.engines || []);
+      renderSxBackups(backups);
+    } catch (err) {
+      if (!silent) toast('刷新配置失败：' + err.message, 'danger');
+    }
+  }
+
+  async function saveSearxngGlobal() {
+    const num = id => { const v = $(id).value.trim(); return v === '' ? null : Number(v); };
+    const payload = {
+      instance_name: $('sx-instance-name').value.trim() || null,
+      safe_search: Number($('sx-safe-search').value),
+      autocomplete: $('sx-autocomplete').value.trim(),
+      default_lang: $('sx-default-lang').value.trim(),
+      max_page: num('sx-max-page'),
+      request_timeout: num('sx-request-timeout'),
+      max_request_timeout: num('sx-max-request-timeout'),
+      limiter: $('sx-limiter').checked,
+      image_proxy: $('sx-image-proxy').checked,
+    };
+    if (!payload.default_lang) { sxStatus('默认语言不能为空', 'danger'); return; }
+    const ok = await confirmDialog({
+      title: '保存全局参数',
+      message: '将写入 settings.yml 并重启 SearXNG（约 10–30 秒，期间搜索可能短暂不可用）。失败会自动回滚，确定继续？',
+      okText: '保存并重启',
+      okClass: 'btn-primary',
+    });
+    if (!ok) return;
+    setSxBusy(true);
+    sxStatus('正在写入配置并重启 SearXNG，等待健康检查…');
+    try {
+      await api('/searxng/global', { method: 'PUT', body: payload });
+      toast('全局参数已保存，SearXNG 已重启并通过健康检查');
+      sxStatus('全局参数已保存，SearXNG 已重启并通过健康检查', 'success');
+      await refreshSxAfterApply();
+    } catch (err) {
+      sxStatus(err.message, 'danger');
+      toast('保存失败，详情见页面提示', 'danger');
+      await refreshSxAfterApply(true);
+    } finally {
+      setSxBusy(false);
+    }
+  }
+
+  function sxOverrideMap() {
+    const map = new Map();
+    (state.sx?.engines || []).forEach(e => map.set(e.name, e));
+    return map;
+  }
+
+  function sxToggleNative(name, checked, el) {
+    if (state.sxBusy) { if (el) el.checked = !checked; return; }
+    const cur = state.sxDirty[name];
+    if (cur === null) { if (el) el.checked = !checked; return; }
+    const entry = (cur && typeof cur === 'object') ? cur : {};
+    entry.disabled = !checked;
+    state.sxDirty[name] = entry;
+    renderSxEngineTable();
+  }
+
+  function sxNumberChanged(name, key, el) {
+    if (state.sxBusy) return;
+    const cur = state.sxDirty[name];
+    if (cur === null) return;
+    const raw = el.value.trim();
+    const entry = (cur && typeof cur === 'object') ? cur : {};
+    if (raw === '') {
+      entry[key] = null;
+    } else {
+      const value = Number(raw);
+      const max = key === 'weight' ? 100 : 120;
+      if (!Number.isFinite(value) || value < 0 || value > max || (key === 'timeout' && value <= 0)) {
+        toast(key === 'weight' ? '权重必须是 0–100 的数字' : '超时必须是 0–120 秒之间的数字', 'danger');
+        renderSxEngineTable();
+        return;
+      }
+      entry[key] = value;
+    }
+    state.sxDirty[name] = entry;
+    renderSxEngineTable();
+  }
+
+  function sxClearOverride(name) {
+    if (state.sxBusy) return;
+    state.sxDirty[name] = null;
+    renderSxEngineTable();
+  }
+
+  function sxUndoRemove(name) {
+    if (state.sxBusy) return;
+    delete state.sxDirty[name];
+    renderSxEngineTable();
+  }
+
+  function sxGoPage(page) {
+    state.sxEnginePage = page;
+    renderSxEngineTable();
+  }
+
+  function resetSxDirty() {
+    state.sxDirty = {};
+    renderSxEngineTable();
+    toast('已放弃未保存的引擎修改', 'secondary');
+  }
+
+  function renderSxEngineTable() {
+    if (!state.sx) return;
+    const wrap = $('sx-engine-table-wrap');
+    const engines = state.sxEngines || [];
+    const overrides = sxOverrideMap();
+    const keyword = ($('sx-engine-filter').value || '').trim().toLowerCase();
+    const status = $('sx-engine-status').value;
+    const rows = engines.filter(e => {
+      if (status === 'enabled' && !e.enabled) return false;
+      if (status === 'disabled' && e.enabled) return false;
+      if (status === 'overridden' && !overrides.has(e.name)) return false;
+      if (keyword) {
+        const hay = `${e.name || ''} ${e.shortcut || ''} ${(e.categories || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(keyword)) return false;
+      }
+      return true;
+    });
+    const pageSize = 20;
+    const pages = Math.max(1, Math.ceil(rows.length / pageSize));
+    state.sxEnginePage = Math.min(Math.max(1, state.sxEnginePage), pages);
+    const pageRows = rows.slice((state.sxEnginePage - 1) * pageSize, state.sxEnginePage * pageSize);
+    if (!rows.length) {
+      wrap.className = 'sx-engine-wrap p-4 text-center text-secondary';
+      wrap.textContent = '没有匹配的引擎';
+    } else {
+      wrap.className = 'table-responsive sx-engine-wrap';
+      wrap.innerHTML = `<table class="table table-hover align-middle mb-0">
+        <thead><tr><th>引擎</th><th>原生启用</th><th>权重</th><th>超时(秒)</th><th class="d-none d-md-table-cell">覆盖状态</th><th class="text-end">操作</th></tr></thead>
+        <tbody>${pageRows.map(e => {
+          const ov = overrides.get(e.name);
+          const dirty = state.sxDirty[e.name];
+          const removed = dirty === null;
+          const dObj = dirty && typeof dirty === 'object' ? dirty : {};
+          const checked = 'disabled' in dObj ? !dObj.disabled : !!e.enabled;
+          const weight = 'weight' in dObj ? (dObj.weight ?? '') : (ov ? (ov.weight ?? '') : '');
+          const timeout = 'timeout' in dObj ? (dObj.timeout ?? '') : (ov ? (ov.timeout ?? '') : '');
+          const isDirty = dirty !== undefined;
+          const disabledAttr = removed ? 'disabled' : '';
+          return `<tr class="${isDirty ? 'table-warning' : ''}">
+            <td>
+              <div class="fw-medium">${esc(e.name)}</div>
+              <div class="small text-secondary d-md-none">${esc(e.shortcut || '')}${isDirty ? ' · 待保存' : ''}</div>
+            </td>
+            <td>
+              <div class="form-check form-switch mb-0">
+                <input class="form-check-input" type="checkbox" role="switch" aria-label="SearXNG 原生启用 ${esc(e.name)}" ${checked ? 'checked' : ''} ${disabledAttr} data-name="${esc(e.name)}" onchange="sxToggleNative(this.dataset.name, this.checked, this)">
+              </div>
+            </td>
+            <td><input class="form-control form-control-sm sx-num" type="number" min="0" max="100" step="0.1" placeholder="默认" value="${weight === '' ? '' : esc(weight)}" ${disabledAttr} data-name="${esc(e.name)}" onchange="sxNumberChanged(this.dataset.name, 'weight', this)"></td>
+            <td><input class="form-control form-control-sm sx-num" type="number" min="0.1" max="120" step="0.1" placeholder="默认" value="${timeout === '' ? '' : esc(timeout)}" ${disabledAttr} data-name="${esc(e.name)}" onchange="sxNumberChanged(this.dataset.name, 'timeout', this)"></td>
+            <td class="d-none d-md-table-cell small">${removed ? '<span class="badge text-bg-warning">待移除覆盖</span>' : ov ? '<span class="badge bg-info-subtle text-info-emphasis">已覆盖</span>' : '<span class="text-secondary">默认</span>'}</td>
+            <td class="text-end small">
+              ${removed
+                ? `<button class="btn btn-sm btn-outline-secondary" type="button" data-name="${esc(e.name)}" onclick="sxUndoRemove(this.dataset.name)">撤销移除</button>`
+                : ov
+                  ? `<button class="btn btn-sm btn-outline-secondary" type="button" data-name="${esc(e.name)}" onclick="sxClearOverride(this.dataset.name)">清除覆盖</button>`
+                  : ''}
+              ${isDirty && !removed ? ' <span class="badge text-bg-warning">待保存</span>' : ''}
+            </td>
+          </tr>`;
+        }).join('')}</tbody></table>`;
+    }
+    $('sx-engine-pagination').innerHTML = rows.length ? `
+      <div class="small text-secondary">第 ${state.sxEnginePage} / ${pages} 页 · 共 ${rows.length} 个匹配</div>
+      <nav aria-label="SearXNG 引擎分页"><ul class="pagination pagination-sm mb-0">
+        <li class="page-item ${state.sxEnginePage <= 1 ? 'disabled' : ''}"><button class="page-link" type="button" onclick="sxGoPage(${state.sxEnginePage - 1})">上一页</button></li>
+        <li class="page-item disabled"><span class="page-link">${state.sxEnginePage} / ${pages}</span></li>
+        <li class="page-item ${state.sxEnginePage >= pages ? 'disabled' : ''}"><button class="page-link" type="button" onclick="sxGoPage(${state.sxEnginePage + 1})">下一页</button></li>
+      </ul></nav>` : '';
+    const dirtyCount = sxDirtyCount();
+    $('sx-engines-status').textContent = dirtyCount
+      ? `有 ${dirtyCount} 个引擎有未保存的修改（保存后只重启 SearXNG 一次）。`
+      : `共 ${engines.length} 个引擎，settings.yml 中覆盖 ${overrides.size} 个。`;
+    setSxBusy(state.sxBusy);
+  }
+
+  async function saveSearxngEngines() {
+    const changes = {};
+    for (const [name, value] of Object.entries(state.sxDirty || {})) {
+      if (value === null) { changes[name] = null; continue; }
+      if (value && typeof value === 'object') {
+        const patch = {};
+        for (const k of ['disabled', 'weight', 'timeout']) if (k in value) patch[k] = value[k];
+        if (Object.keys(patch).length) changes[name] = patch;
+      }
+    }
+    const count = Object.keys(changes).length;
+    if (!count) { toast('没有需要保存的修改', 'secondary'); return; }
+    const ok = await confirmDialog({
+      title: '保存引擎原生配置',
+      message: `将修改 ${count} 个引擎的 SearXNG 原生配置并重启 SearXNG（约 10–30 秒）。失败会自动回滚，确定继续？`,
+      okText: '保存并重启',
+      okClass: 'btn-primary',
+    });
+    if (!ok) return;
+    setSxBusy(true);
+    sxStatus('正在写入引擎配置并重启 SearXNG，等待健康检查…');
+    try {
+      await api('/searxng/engines', { method: 'PUT', body: { engines: changes } });
+      toast('引擎原生配置已保存，SearXNG 已重启并通过健康检查');
+      sxStatus('引擎原生配置已保存，SearXNG 已重启并通过健康检查', 'success');
+      await refreshSxAfterApply();
+    } catch (err) {
+      sxStatus(err.message, 'danger');
+      toast('保存失败，详情见页面提示', 'danger');
+      await refreshSxAfterApply(true);
+    } finally {
+      setSxBusy(false);
+    }
+  }
+
+  async function saveSearxngRaw() {
+    const raw = $('sx-raw').value;
+    if (!raw.trim()) { sxStatus('原始配置不能为空', 'danger'); return; }
+    const note = $('sx-raw-note').value.trim() || undefined;
+    const ok = await confirmDialog({
+      title: '保存原始配置',
+      message: '将校验并写回 settings.yml，然后重启 SearXNG。若健康检查不通过会自动回滚，确定继续？',
+      okText: '保存并重启',
+      okClass: 'btn-primary',
+    });
+    if (!ok) return;
+    setSxBusy(true);
+    sxStatus('正在校验并保存原始配置，重启 SearXNG 并等待健康检查…');
+    try {
+      const body = note ? { yaml: raw, note } : { yaml: raw };
+      await api('/searxng/raw', { method: 'PUT', body });
+      toast('原始配置已保存，SearXNG 已重启并通过健康检查');
+      sxStatus('原始配置已保存，SearXNG 已重启并通过健康检查', 'success');
+      $('sx-raw-note').value = '';
+      await refreshSxAfterApply();
+    } catch (err) {
+      sxStatus(err.message, 'danger');
+      toast('保存失败，详情见页面提示', 'danger');
+      await refreshSxAfterApply(true);
+    } finally {
+      setSxBusy(false);
+    }
+  }
+
+  async function loadSearxngBackups() {
+    try {
+      const data = await api('/searxng/backups');
+      renderSxBackups(data);
+    } catch (err) {
+      $('sx-backups-wrap').textContent = `读取失败：${err.message}`;
+      $('sx-history-wrap').textContent = '';
+    }
+  }
+
+  function describeSxHistory(h) {
+    const when = h.ts ? new Date(h.ts).toLocaleString('zh-CN', { hour12: false }) : '-';
+    let text;
+    if (h.event === 'backup') text = `创建备份${h.note ? '：' + h.note : ''}`;
+    else if (h.event === 'apply' && h.ok) text = `应用成功${h.note ? '：' + h.note : ''}`;
+    else if (h.event === 'apply') text = `应用失败${h.note ? '：' + h.note : ''}${h.error ? ' — ' + h.error : ''}${h.rolled_back ? '（已自动回滚）' : ''}`;
+    else text = `${h.event || '操作'}${h.note ? '：' + h.note : ''}`;
+    const cls = h.ok === false ? 'text-danger' : h.event === 'apply' ? 'text-success' : 'text-body';
+    return `<div class="d-flex justify-content-between gap-2 border-bottom py-1"><span class="${cls}">${esc(text)}</span><span class="text-nowrap text-secondary">${esc(when)}</span></div>`;
+  }
+
+  function renderSxBackups(data) {
+    const backups = data.backups || [];
+    $('sx-backups-wrap').innerHTML = backups.length
+      ? `<div class="table-responsive"><table class="table table-sm align-middle mb-0">
+          <thead><tr><th>备份文件</th><th class="d-none d-md-table-cell">大小</th><th>时间</th><th class="text-end">操作</th></tr></thead>
+          <tbody>${backups.map(b => `<tr>
+            <td class="mono small">${esc(b.name)}</td>
+            <td class="d-none d-md-table-cell small">${Math.max(1, Math.ceil((b.size || 0) / 1024))} KB</td>
+            <td class="small">${fmtTime(b.created_at)}</td>
+            <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button" data-name="${esc(b.name)}" onclick="rollbackSearxng(this.dataset.name)">回滚</button></td>
+          </tr>`).join('')}</tbody></table></div>`
+      : '<div class="text-secondary">还没有备份。每次保存前会自动创建，也可以点「立即备份」。</div>';
+    const history = (data.history || []).slice().reverse();
+    $('sx-history-wrap').innerHTML = history.length ? history.map(describeSxHistory).join('') : '暂无操作记录';
+  }
+
+  async function createSearxngBackup() {
+    try {
+      const data = await api('/searxng/backups', { method: 'POST' });
+      toast(`已创建备份：${data.backup}`);
+      await loadSearxngBackups();
+    } catch (err) {
+      toast('备份失败：' + err.message, 'danger');
+    }
+  }
+
+  async function rollbackSearxng(name) {
+    const ok = await confirmDialog({
+      title: '回滚 SearXNG 配置',
+      message: `将把 settings.yml 恢复为备份 ${name} 并重启 SearXNG，确定继续？`,
+      okText: '回滚并重启',
+    });
+    if (!ok) return;
+    setSxBusy(true);
+    sxStatus('正在回滚配置并重启 SearXNG，等待健康检查…');
+    try {
+      await api('/searxng/rollback', { method: 'POST', body: { name } });
+      toast('已回滚到所选备份，SearXNG 已重启并通过健康检查');
+      sxStatus('已回滚到所选备份，SearXNG 已重启并通过健康检查', 'success');
+      await refreshSxAfterApply();
+      await loadSearxngBackups();
+    } catch (err) {
+      sxStatus(err.message, 'danger');
+      toast('回滚失败，详情见页面提示', 'danger');
+      await refreshSxAfterApply(true);
+      await loadSearxngBackups();
+    } finally {
+      setSxBusy(false);
+    }
+  }
+
   // ---------------------------------------------------------------- window
   window.copyElement = copyElement;
   window.toggleToken = toggleToken; window.renameToken = renameToken; window.rotateToken = rotateToken; window.revokeToken = revokeToken;
@@ -814,6 +1216,11 @@
   window.loadProxy = loadProxy; window.saveProxy = saveProxy; window.clearProxyPassword = clearProxyPassword; window.testProxy = testProxy;
   window.loadEngines = loadEngines; window.setEnginePreference = setEnginePreference; window.resetEngines = resetEngines;
   window.goEnginePage = goEnginePage; window.setEnginePageSize = setEnginePageSize; window.setEngineStatusFilter = setEngineStatusFilter;
+  window.loadSearxngPage = loadSearxngPage; window.loadSearxngSettings = loadSearxngSettings;
+  window.saveSearxngGlobal = saveSearxngGlobal; window.saveSearxngEngines = saveSearxngEngines; window.resetSxDirty = resetSxDirty;
+  window.saveSearxngRaw = saveSearxngRaw; window.createSearxngBackup = createSearxngBackup; window.rollbackSearxng = rollbackSearxng;
+  window.sxToggleNative = sxToggleNative; window.sxNumberChanged = sxNumberChanged; window.sxClearOverride = sxClearOverride;
+  window.sxUndoRemove = sxUndoRemove; window.sxGoPage = sxGoPage;
 
   async function init() {
     $('login-form').addEventListener('submit', handleLogin);
@@ -830,6 +1237,8 @@
     $('engine-filter').addEventListener('input', onEngineFilterChange);
     $('engine-category').addEventListener('change', onEngineFilterChange);
     $('engine-status').addEventListener('change', () => { state.enginePage = 1; renderEngineSummary(); renderEngineTable(); });
+    $('sx-engine-filter').addEventListener('input', () => { state.sxEnginePage = 1; renderSxEngineTable(); });
+    $('sx-engine-status').addEventListener('change', () => { state.sxEnginePage = 1; renderSxEngineTable(); });
     document.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('click', () => {
       const tab = btn.dataset.tab;
       if (window.location.hash === '#' + tab) activateTab(tab, { updateHash: false });

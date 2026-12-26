@@ -230,6 +230,17 @@ with an HttpOnly session cookie; API clients continue to use Bearer tokens.
   AgentSearch uses. Toggling is immediate and does not restart SearXNG; it
   does not rewrite SearXNG's native `settings.yml` engine definitions.
 - The panel's Guide tab contains API, MCP, and OpenClaw examples.
+- The SearXNG tab (`/web#searxng`) edits the native `searxng/settings.yml`
+  through the internal `searxng-ctl` sidecar: global settings, per-engine
+  native enable/disable, weight and timeout, a raw YAML editor, backups, and
+  one-click rollback. Secrets in the raw editor are shown as
+  `__KEEP_EXISTING__` and preserved on save. Saving writes a backup, atomically
+  replaces `settings.yml`, restarts only the SearXNG container and waits for
+  `/healthz` + `/config`; on failure it restores the previous file and restarts
+  again. Changes require `SEARXNG_CONTROL_URL`/`SEARXNG_CONTROL_TOKEN` on the
+  API service and the `searxng-ctl` service (internal network only, no root
+  capabilities; it joins the host `docker` group to restart the allow-listed
+  SearXNG container).
 - The UI is built on a locally vendored Bootstrap 5.3 bundle (no external CDN
   or build step), uses a mobile offcanvas sidebar and responsive tables, and
   exposes deep links such as `/web#engines`. The engine list is paginated and
