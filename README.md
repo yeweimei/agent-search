@@ -226,6 +226,9 @@ with an HttpOnly session cookie; API clients continue to use Bearer tokens.
   proxy switch for search, API/content fetching, and browser traffic. The
   `egress-proxy` service reads the shared config for each connection, so
   changes take effect on the next connection without restarting SearXNG.
+- The Search Engines tab (`/web/api/engines`) manages which SearXNG engines
+  AgentSearch uses. Toggling is immediate and does not restart SearXNG; it
+  does not rewrite SearXNG's native `settings.yml` engine definitions.
 - The panel's Guide tab contains API, MCP, and OpenClaw examples.
 
 The egress switch is managed through a small JSON file in the

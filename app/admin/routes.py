@@ -60,6 +60,10 @@ class ReadTestRequest(BaseModel):
     skip_cache: bool = False
 
 
+class EnginePreferencesRequest(BaseModel):
+    engines: dict[str, bool] = Field(default_factory=dict)
+
+
 router = APIRouter(prefix="/web/api", tags=["admin"])
 
 
@@ -232,16 +236,107 @@ async def overview(session: dict = Depends(require_admin)) -> dict:
     }
 
 
-@router.get("/engines")
-async def engines(session: dict = Depends(require_admin)) -> Any:
+async def _engine_listing() -> dict:
     from app import main as api
 
     try:
-        return await api.engines()
+        raw = await api._raw_searxng_engines()
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Unable to read engines: {exc}") from exc
+    preferences = get_store().engine_preferences()
+    items: list[dict] = []
+    for engine in raw:
+        item = engine.model_dump() if hasattr(engine, "model_dump") else dict(engine)
+        key = api._engine_key(str(item.get("name", "")))
+        searxng_enabled = bool(item.get("enabled", False))
+        override = preferences.get(key)
+        item["agentsearch_enabled"] = bool(searxng_enabled and override is not False)
+        item["override"] = override
+        item["configurable"] = searxng_enabled
+        items.append(item)
+    return {
+        "engines": items,
+        "summary": {
+            "total": len(items),
+            "enabled": sum(1 for item in items if item["agentsearch_enabled"]),
+            "disabled_for_agentsearch": sum(
+                1 for item in items if item["configurable"] and not item["agentsearch_enabled"]
+            ),
+            "disabled_in_searxng": sum(1 for item in items if not item["configurable"]),
+        },
+    }
+
+
+@router.get("/engines")
+async def engines(session: dict = Depends(require_admin)) -> dict:
+    return await _engine_listing()
+
+
+@router.put("/engines")
+async def update_engines(
+    request: Request,
+    payload: EnginePreferencesRequest,
+    session: dict = Depends(require_admin),
+) -> dict:
+    require_csrf(request, session)
+    if len(payload.engines) > 500:
+        raise HTTPException(status_code=400, detail="Too many engine updates")
+    from app import main as api
+
+    try:
+        raw = await api._raw_searxng_engines()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Unable to read engines: {exc}") from exc
+    by_key: dict[str, dict] = {}
+    for engine in raw:
+        item = engine.model_dump() if hasattr(engine, "model_dump") else dict(engine)
+        by_key[api._engine_key(str(item.get("name", "")))] = item
+        shortcut = str(item.get("shortcut", "")).strip()
+        if shortcut:
+            by_key[api._engine_key(shortcut)] = item
+
+    updates: dict[str, bool] = {}
+    errors: list[str] = []
+    for name, enabled in payload.engines.items():
+        item = by_key.get(api._engine_key(name))
+        if item is None:
+            errors.append(f"{name}: unknown engine")
+            continue
+        if enabled and not item.get("enabled", False):
+            errors.append(f"{name}: disabled in SearXNG native settings")
+            continue
+        updates[str(item.get("name", ""))] = bool(enabled)
+    if errors:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "Invalid engine update", "errors": errors},
+        )
+    get_store().set_engine_preferences(updates)
+    try:
+        api.cache.clear()
+    except Exception:
+        pass
+    return await _engine_listing()
+
+
+@router.post("/engines/reset")
+async def reset_engines(
+    request: Request,
+    session: dict = Depends(require_admin),
+) -> dict:
+    require_csrf(request, session)
+    from app import main as api
+
+    get_store().clear_engine_preferences()
+    try:
+        api.cache.clear()
+    except Exception:
+        pass
+    return await _engine_listing()
 
 
 @router.get("/providers")

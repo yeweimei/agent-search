@@ -191,7 +191,18 @@ variable instead of command-line arguments:
 For plain HTTP lab endpoints, add `--allow-insecure-http`. Prefer HTTPS for
 remote clients.
 
-## 7. Egress proxy settings
+## 7. Engine management
+
+The `/web` Search Engines tab lists the live SearXNG catalog and manages which
+engines AgentSearch uses. It can disable an engine for AgentSearch, restore the
+default set, or inspect engines that are disabled in SearXNG itself.
+
+This first-layer management is stored in `agent-search-data` and applies to
+the next search without restarting SearXNG. It does not edit SearXNG's native
+`settings.yml` engine definitions, shortcuts, API keys, or custom engine
+blocks; those require the native SearXNG configuration and a SearXNG restart.
+
+## 8. Egress proxy settings
 
 Open `/web` → 代理设置:
 

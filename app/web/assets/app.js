@@ -1,6 +1,6 @@
 /* AgentSearch admin panel — vanilla JS, no external dependencies. */
 (() => {
-  const state = { csrfToken: null, user: null, tab: 'overview', proxy: null };
+  const state = { csrfToken: null, user: null, tab: 'overview', proxy: null, engines: null };
 
   function $(id) { return document.getElementById(id); }
   function esc(value) {
@@ -82,6 +82,7 @@
     document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('hidden', p.id !== `tab-${tab}`));
     if (tab === 'overview') loadOverview();
     if (tab === 'tokens') loadTokens();
+    if (tab === 'engines') loadEngines();
     if (tab === 'proxy') loadProxy();
     if (tab === 'guide') renderGuide();
   }
@@ -216,6 +217,81 @@
     if (!confirm('删除后该 Token 立即失效，确定继续？')) return;
     try { await api(`/tokens/${id}`, { method: 'DELETE' }); await loadTokens(); }
     catch (err) { alert(err.message); }
+  }
+
+  // ---------------------------------------------------------------- engines
+  async function loadEngines() {
+    try {
+      const data = await api('/engines');
+      state.engines = data;
+      const categorySelect = $('engine-category');
+      const current = categorySelect.value;
+      const categories = new Set();
+      (data.engines || []).forEach(e => (e.categories || []).forEach(c => categories.add(c)));
+      categorySelect.innerHTML = '<option value="">全部分类</option>' + Array.from(categories).sort().map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+      if (Array.from(categories).includes(current)) categorySelect.value = current;
+      const s = data.summary || {};
+      $('engine-summary').textContent = `共 ${s.total ?? 0} 个引擎：AgentSearch 启用 ${s.enabled ?? 0} 个，AgentSearch 已禁用 ${s.disabled_for_agentsearch ?? 0} 个，SearXNG 原生未启用 ${s.disabled_in_searxng ?? 0} 个`;
+      renderEngineTable();
+    } catch (err) {
+      $('engine-table-wrap').textContent = `加载失败：${err.message}`;
+    }
+  }
+
+  function renderEngineTable() {
+    if (!state.engines) return;
+    const keyword = ($('engine-filter').value || '').trim().toLowerCase();
+    const category = $('engine-category').value;
+    const onlyEnabled = $('engine-enabled-only').checked;
+    const rows = (state.engines.engines || []).filter(e => {
+      if (onlyEnabled && !e.enabled) return false;
+      if (category && !(e.categories || []).includes(category)) return false;
+      if (keyword) {
+        const hay = `${e.name || ''} ${e.shortcut || ''} ${(e.categories || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(keyword)) return false;
+      }
+      return true;
+    });
+    if (!rows.length) {
+      $('engine-table-wrap').innerHTML = '<div class="muted">没有匹配的搜索引擎</div>';
+      return;
+    }
+    $('engine-table-wrap').innerHTML = `<table>
+      <thead><tr><th>引擎</th><th>快捷键</th><th>分类</th><th>SearXNG</th><th>AgentSearch 启用</th></tr></thead>
+      <tbody>${rows.map(e => `
+        <tr>
+          <td>${esc(e.name)}</td>
+          <td class="mono">${esc(e.shortcut || '-')}</td>
+          <td>${esc((e.categories || []).join(', ') || '-')}</td>
+          <td>${e.enabled ? '<span class="badge ok">已启用</span>' : '<span class="badge">SearXNG 未启用</span>'}</td>
+          <td>${e.configurable
+            ? `<label class="check"><input type="checkbox" data-engine="${esc(e.name)}" ${e.agentsearch_enabled ? 'checked' : ''} onchange="setEnginePreference(this.dataset.engine, this.checked, this)"> 启用</label>`
+            : '<span class="badge warn">需先在 SearXNG 原生配置启用</span>'}</td>
+        </tr>`).join('')}</tbody></table>`;
+  }
+
+  async function setEnginePreference(name, enabled, checkbox) {
+    try {
+      const data = await api('/engines', { method: 'PUT', body: { engines: { [name]: enabled } } });
+      state.engines = data;
+      const s = data.summary || {};
+      $('engine-summary').textContent = `共 ${s.total ?? 0} 个引擎：AgentSearch 启用 ${s.enabled ?? 0} 个，AgentSearch 已禁用 ${s.disabled_for_agentsearch ?? 0} 个，SearXNG 原生未启用 ${s.disabled_in_searxng ?? 0} 个`;
+      renderEngineTable();
+    } catch (err) {
+      checkbox.checked = !enabled;
+      alert(`保存失败：${err.message}`);
+    }
+  }
+
+  async function resetEngines() {
+    if (!confirm('确定恢复为默认：让 AgentSearch 使用 SearXNG 当前启用的全部引擎？')) return;
+    try {
+      const data = await api('/engines/reset', { method: 'POST' });
+      state.engines = data;
+      const s = data.summary || {};
+      $('engine-summary').textContent = `共 ${s.total ?? 0} 个引擎：AgentSearch 启用 ${s.enabled ?? 0} 个，AgentSearch 已禁用 ${s.disabled_for_agentsearch ?? 0} 个`;
+      renderEngineTable();
+    } catch (err) { alert(`重置失败：${err.message}`); }
   }
 
   // ----------------------------------------------------------- search/read
@@ -373,10 +449,14 @@
   window.toggleToken = toggleToken; window.renameToken = renameToken; window.rotateToken = rotateToken; window.revokeToken = revokeToken;
   window.createToken = createToken; window.runSearch = runSearch; window.runRead = runRead;
   window.loadOverview = loadOverview; window.changePassword = changePassword; window.loadProxy = loadProxy; window.saveProxy = saveProxy; window.clearProxyPassword = clearProxyPassword; window.testProxy = testProxy;
+  window.loadEngines = loadEngines; window.setEnginePreference = setEnginePreference; window.resetEngines = resetEngines;
 
   async function init() {
     $('login-form').addEventListener('submit', handleLogin);
     $('logout-btn').addEventListener('click', handleLogout);
+    $('engine-filter').addEventListener('input', renderEngineTable);
+    $('engine-category').addEventListener('change', renderEngineTable);
+    $('engine-enabled-only').addEventListener('change', renderEngineTable);
     document.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('click', () => activateTab(btn.dataset.tab)));
     try {
       const session = await api('/auth/session');

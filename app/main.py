@@ -644,6 +644,15 @@ def _engine_key(value: str) -> str:
     return " ".join(value.strip().lower().split())
 
 
+def _disabled_engine_keys() -> set[str]:
+    """Engine names disabled for AgentSearch in the admin panel."""
+    try:
+        return get_store().disabled_engine_keys()
+    except Exception as exc:
+        logger.warning("Could not read engine preferences: %s", exc)
+        return set()
+
+
 def _split_engine_list(value: str) -> list[str]:
     return [engine.strip() for engine in value.split(",") if engine.strip()]
 
@@ -671,6 +680,7 @@ async def _enabled_engine_catalog() -> dict[str, EngineDescriptor]:
     _, engines = _searxng_object_list(resp, "engines")
 
     catalog: dict[str, EngineDescriptor] = {}
+    disabled = _disabled_engine_keys()
     for engine in engines:
         if not engine.get("enabled", False):
             continue
@@ -678,6 +688,8 @@ async def _enabled_engine_catalog() -> dict[str, EngineDescriptor]:
             raise httpx.DecodingError("Invalid SearXNG engine categories")
         name = str(engine.get("name", "")).strip()
         if not name:
+            continue
+        if _engine_key(name) in disabled:
             continue
         descriptor = EngineDescriptor(
             name=name,
@@ -691,7 +703,9 @@ async def _enabled_engine_catalog() -> dict[str, EngineDescriptor]:
     return catalog
 
 
-async def _resolve_engine_selection(engines: str | None) -> EngineSelection | None:
+async def _resolve_engine_selection(
+    engines: str | None, *, allow_partial: bool = False
+) -> EngineSelection | None:
     """Validate explicit engine requests so SearXNG cannot fall back silently."""
     if not engines:
         return None
@@ -711,11 +725,16 @@ async def _resolve_engine_selection(engines: str | None) -> EngineSelection | No
     for item in requested:
         descriptor = catalog.get(_engine_key(item))
         if descriptor is None:
+            if allow_partial:
+                continue
             invalid.append(item)
             continue
         if descriptor.name not in seen:
             selected.append(descriptor)
             seen.add(descriptor.name)
+
+    if allow_partial and not selected:
+        return None
 
     if invalid:
         preview = sorted({descriptor.name for descriptor in catalog.values()})[:25]
@@ -729,6 +748,36 @@ async def _resolve_engine_selection(engines: str | None) -> EngineSelection | No
             },
         )
 
+    return EngineSelection(
+        value=",".join(descriptor.name for descriptor in selected),
+        engines=selected,
+    )
+
+
+async def _default_search_engine_selection() -> EngineSelection | None:
+    """Apply AgentSearch engine disables to the default (no-mode/no-engine) search.
+
+    When no overrides exist we keep the original behavior of letting SearXNG
+    choose its default category engines. Once an engine is disabled, pass an
+    explicit filtered list so the disabled engine is not queried at all.
+    """
+    if not _disabled_engine_keys():
+        return None
+    try:
+        catalog = await _enabled_engine_catalog()
+    except httpx.HTTPError:
+        return None
+    unique: dict[str, EngineDescriptor] = {}
+    for descriptor in catalog.values():
+        unique[descriptor.name] = descriptor
+    if not unique:
+        raise HTTPException(status_code=503, detail="No search engines are enabled in AgentSearch")
+    preferred = [
+        descriptor
+        for descriptor in unique.values()
+        if {"general", "web"}.intersection(descriptor.categories)
+    ]
+    selected = preferred or list(unique.values())
     return EngineSelection(
         value=",".join(descriptor.name for descriptor in selected),
         engines=selected,
@@ -946,11 +995,15 @@ async def _search_strategy_impl(
         catalog_error = None
         if pack.source == "searxng":
             try:
-                engine_selection = await _resolve_engine_selection(",".join(pack.engines))
+                engine_selection = await _resolve_engine_selection(
+                    ",".join(pack.engines), allow_partial=True
+                )
             except HTTPException as exc:
                 if normalized_mode != "general" or exc.status_code != 502 or not browser_discovery_available():
                     raise
                 catalog_error = exc
+        if pack.source == "searxng" and engine_selection is None and catalog_error is None:
+            continue
         query_text = q
         if domain and (pack.source == "searxng" or pack.provider == "browser"):
             include_domain = _normalize_domain_filter(domain)
@@ -1137,6 +1190,8 @@ async def search(
         raise HTTPException(status_code=400, detail="Query too long (max 500 chars)")
 
     engine_selection = await _resolve_engine_selection(engines)
+    if not engines and engine_selection is None:
+        engine_selection = await _default_search_engine_selection()
     resolved_engines = engine_selection.value if engine_selection else ""
     cache_domain = domain or ""
     cache_exclude_domains = exclude_domains or ""
@@ -1675,6 +1730,16 @@ async def news(
 
     engine_selection = await _resolve_engine_selection(engines) if engines else None
     news_engines = engine_selection.value if engine_selection else NEWS_ENGINES
+    if not engines and _disabled_engine_keys():
+        disabled = _disabled_engine_keys()
+        names = [
+            name.strip()
+            for name in NEWS_ENGINES.split(",")
+            if name.strip() and _engine_key(name) not in disabled
+        ]
+        if not names:
+            raise HTTPException(status_code=503, detail="No news search engines are enabled")
+        news_engines = ",".join(names)
 
     try:
         # A category would add its other engines in SearXNG, overriding the
@@ -2002,9 +2067,8 @@ async def providers_health() -> dict:
     }
 
 
-@app.get("/engines", response_model=list[EngineInfo])
-async def engines() -> list[EngineInfo]:
-    """List available search engines from SearXNG."""
+async def _raw_searxng_engines() -> list[EngineInfo]:
+    """Read the complete SearXNG engine catalog (including AgentSearch-disabled)."""
     assert http_client is not None
     try:
         resp = await http_client.get(f"{SEARXNG_URL}/config", timeout=5.0)
@@ -2021,6 +2085,14 @@ async def engines() -> list[EngineInfo]:
         ]
     except Exception:
         raise HTTPException(status_code=502, detail="Could not fetch engine list from SearXNG")
+
+
+@app.get("/engines", response_model=list[EngineInfo])
+async def engines() -> list[EngineInfo]:
+    """List engines available to AgentSearch (after admin preferences)."""
+    raw = await _raw_searxng_engines()
+    disabled = _disabled_engine_keys()
+    return [engine for engine in raw if _engine_key(engine.name) not in disabled]
 
 
 # ---------------------------------------------------------------------------

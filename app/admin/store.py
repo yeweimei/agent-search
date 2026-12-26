@@ -109,6 +109,11 @@ class AdminStore:
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS engine_preferences (
+                        engine_key TEXT PRIMARY KEY,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        updated_at REAL NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -434,6 +439,53 @@ class AdminStore:
         normalized = normalize_egress_config(payload, existing)
         write_egress_config(normalized, self.egress_path)
         return normalized
+
+    # --------------------------------------------------------------- engines
+    @staticmethod
+    def _engine_key(value: str) -> str:
+        return " ".join(str(value).strip().lower().split())
+
+    def engine_preferences(self) -> dict[str, bool]:
+        self._ensure_ready()
+        with contextlib.closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT engine_key, enabled FROM engine_preferences"
+            ).fetchall()
+        return {row["engine_key"]: bool(row["enabled"]) for row in rows}
+
+    def disabled_engine_keys(self) -> set[str]:
+        self._ensure_ready()
+        with contextlib.closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT engine_key FROM engine_preferences WHERE enabled = 0"
+            ).fetchall()
+        return {str(row["engine_key"]) for row in rows}
+
+    def set_engine_preferences(self, updates: dict[str, bool]) -> None:
+        if not updates:
+            return
+        self._ensure_ready()
+        now = time.time()
+        normalized = {
+            self._engine_key(name): bool(enabled)
+            for name, enabled in updates.items()
+            if self._engine_key(name)
+        }
+        if not normalized:
+            return
+        with contextlib.closing(self._connect()) as conn, conn:
+            for key, enabled in normalized.items():
+                conn.execute(
+                    "INSERT INTO engine_preferences(engine_key, enabled, updated_at) VALUES(?,?,?) "
+                    "ON CONFLICT(engine_key) DO UPDATE SET "
+                    "enabled = excluded.enabled, updated_at = excluded.updated_at",
+                    (key, 1 if enabled else 0, now),
+                )
+
+    def clear_engine_preferences(self) -> None:
+        self._ensure_ready()
+        with contextlib.closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM engine_preferences")
 
     # ------------------------------------------------------------- bootstrap
     def bootstrap(self, static_token: str | None = None) -> None:

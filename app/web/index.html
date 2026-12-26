@@ -30,6 +30,7 @@
       <nav class="sidebar" id="nav">
         <button class="nav-item active" data-tab="overview">概览</button>
         <button class="nav-item" data-tab="tokens">Token 管理</button>
+        <button class="nav-item" data-tab="engines">搜索引擎</button>
         <button class="nav-item" data-tab="search">搜索测试</button>
         <button class="nav-item" data-tab="read">正文读取</button>
         <button class="nav-item" data-tab="proxy">代理设置</button>
@@ -79,6 +80,21 @@
             <div class="actions"><button class="btn primary" onclick="runSearch()">执行搜索</button><span id="search-status" class="muted"></span></div>
           </div>
           <div id="search-result"></div>
+        </section>
+
+        <section id="tab-engines" class="tab-panel hidden">
+          <div class="page-head"><div><h1>搜索引擎</h1><p class="muted">控制 AgentSearch 实际使用哪些 SearXNG 引擎；修改立即生效，不重启 SearXNG。</p></div><button class="btn small" onclick="resetEngines()">恢复默认</button></div>
+          <div class="card">
+            <div class="form-row wrap">
+              <input id="engine-filter" placeholder="搜索引擎名称、快捷键或分类">
+              <select id="engine-category"><option value="">全部分类</option></select>
+              <label class="check"><input id="engine-enabled-only" type="checkbox" checked> 只看 SearXNG 已启用</label>
+              <button class="btn small" onclick="loadEngines()">刷新</button>
+            </div>
+            <p class="muted small-note">这是 AgentSearch 层的启用/禁用，不修改 SearXNG 原生 settings.yml；API Key、自定义引擎等原生配置需后续高级配置功能。</p>
+            <div id="engine-summary" class="muted small-note"></div>
+          </div>
+          <div id="engine-table-wrap" class="card">加载中...</div>
         </section>
 
         <section id="tab-read" class="tab-panel hidden">

@@ -202,3 +202,54 @@ def test_admin_search_test_requires_csrf_and_returns_results(admin_env) -> None:
     assert response.status_code == 200, response.text
     data = response.json()
     assert len(data["results"]) >= 1
+
+
+def test_admin_engine_preferences_filter_default_and_explicit_search(admin_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = admin_env
+    csrf = _login(client)
+    headers = {"X-CSRF-Token": csrf}
+
+    listing = client.get("/web/api/engines").json()
+    assert listing["summary"]["total"] >= 3
+    brave = next(e for e in listing["engines"] if e["name"] == "brave")
+    assert brave["enabled"] is True and brave["agentsearch_enabled"] is True
+
+    updated = client.put("/web/api/engines", json={"engines": {"brave": False}}, headers=headers)
+    assert updated.status_code == 200, updated.text
+    brave = next(e for e in updated.json()["engines"] if e["name"] == "brave")
+    assert brave["agentsearch_enabled"] is False
+
+    # Explicit requests for an AgentSearch-disabled engine are rejected.
+    explicit = client.get("/search", params={"q": "python", "engines": "brave"})
+    assert explicit.status_code == 400
+
+    class RecordingFakeSearxngClient(FakeSearxngClient):
+        def __init__(self) -> None:
+            self.search_params: list[dict] = []
+
+        async def get(self, url: str, params: dict | None = None, timeout: float | None = None, **kwargs):
+            if url.endswith("/search"):
+                self.search_params.append(dict(params or {}))
+            return await super().get(url, params=params, timeout=timeout, **kwargs)
+
+    fake = RecordingFakeSearxngClient()
+    monkeypatch.setattr(main, "http_client", fake)
+    main.cache.clear()
+
+    default = client.get("/search", params={"q": "python default filter", "count": 1})
+    assert default.status_code == 200, default.text
+    assert any(
+        "duckduckgo" in str(p.get("engines", "")) and "brave" not in str(p.get("engines", ""))
+        for p in fake.search_params
+    )
+
+    # Named strategy mode filters disabled engines from its SearXNG pack.
+    fake.search_params.clear()
+    mode = client.get("/search", params={"q": "python mode filter", "count": 1, "mode": "general"})
+    assert mode.status_code == 200, mode.text
+    assert any("duckduckgo" in str(p.get("engines", "")) for p in fake.search_params)
+    assert all("brave" not in str(p.get("engines", "")) for p in fake.search_params)
+
+    reset = client.post("/web/api/engines/reset", headers=headers)
+    assert reset.status_code == 200
+    assert all(e["agentsearch_enabled"] for e in reset.json()["engines"] if e["enabled"])
