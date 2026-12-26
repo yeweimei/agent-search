@@ -532,7 +532,7 @@ Environment variables (set in `docker-compose.yml` or `.env`):
 | `ADMIN_PASSWORD` | *(empty)* | Bootstrap admin password when no hash is supplied |
 | `TOKEN_PEPPER` | *(empty)* | Optional HMAC pepper for hashed API tokens; keep stable once tokens exist |
 | `EGRESS_BOOTSTRAP_ENABLED` | `false` | Seed the egress master switch on first startup |
-| `EGRESS_BOOTSTRAP_PROXY_URL` | *(empty)* | Seed upstream proxy URL, e.g. `http://<proxy-host>:7897` |
+| `EGRESS_BOOTSTRAP_PROXY_URL` | *(empty)* | Seed upstream proxy URL, e.g. `http://<proxy-host>:<proxy-port>` |
 
 ## Limitations and security notes
 
