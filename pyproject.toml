@@ -21,6 +21,7 @@ dependencies = [
     "requests[socks]==2.34.2",
     "yt-dlp>=2025.3.31",
     "python-whois>=0.9.4",
+    "argon2-cffi>=23.1.0,<26",
 ]
 
 [project.scripts]

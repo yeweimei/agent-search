@@ -107,7 +107,7 @@ def test_deployment_routes_browser_egress_through_validating_proxy() -> None:
     direct = (Path(__file__).parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
     private = (Path(__file__).parents[1] / "examples" / "compose.private.yml").read_text(encoding="utf-8")
 
-    assert "BROWSER_PROXY_URL=http://fetch-proxy:8888" in direct
+    assert "BROWSER_PROXY_URL=http://fetch-proxy:8887" in direct
     assert "NETWORK_ROUTE=direct" in direct
     assert "fetch-internal:" in direct
     assert "internal: true" in direct

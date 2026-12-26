@@ -37,6 +37,9 @@ services:
     restart: unless-stopped
     environment:
       - SEARXNG_BASE_URL=http://searxng:8080/
+      - HTTP_PROXY=http://172.30.0.40:8889
+      - HTTPS_PROXY=http://172.30.0.40:8889
+      - NO_PROXY=localhost,127.0.0.1,searxng,api,browser,fetch-proxy,egress-proxy
     dns:
       - 172.30.0.10
     depends_on:
@@ -52,6 +55,10 @@ services:
     container_name: agent-search-fetch-proxy
     environment:
       - FETCH_PROXY_MAX_CONCURRENT=64
+      - EGRESS_PROXY_HOST=172.30.0.40
+      - EGRESS_API_PORT=8890
+      - EGRESS_BROWSER_PORT=8891
+      - FETCH_PROXY_BROWSER_PORT=8887
     networks:
       agent-search:
         ipv4_address: 172.30.0.31
@@ -72,6 +79,47 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Dynamic egress switch: 8889=search, 8890=api/content, 8891=browser,
+  # 8892=internal control/test endpoint. It never falls back to direct when
+  # an enabled upstream proxy fails.
+  egress-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.egress
+      args:
+        PYTHON_BASE_IMAGE: ${PYTHON_BASE_IMAGE:-python@sha256:9e01bf1ae5db7649a236da7be1e94ffbbbdd7a93f867dd0d8d5720d9e1f89fab}
+    container_name: agent-search-egress-proxy
+    environment:
+      - EGRESS_CONFIG_PATH=/app/data/egress.json
+      - EGRESS_SEARCH_PORT=8889
+      - EGRESS_API_PORT=8890
+      - EGRESS_BROWSER_PORT=8891
+      - EGRESS_CONTROL_PORT=8892
+      - EGRESS_MAX_CONCURRENT=128
+    dns:
+      - 172.30.0.10
+    volumes:
+      - agent-search-data:/app/data:ro
+    networks:
+      agent-search:
+        ipv4_address: 172.30.0.40
+      fetch-internal:
+        ipv4_address: 172.29.0.40
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.50
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8892/live',timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
   browser:
     build:
       context: .
@@ -82,7 +130,7 @@ services:
     init: true
     environment:
       - BROWSER_LOCAL_RENDER_ENABLED=1
-      - BROWSER_PROXY_URL=http://fetch-proxy:8888
+      - BROWSER_PROXY_URL=http://fetch-proxy:8887
       - BROWSER_MAX_CONCURRENT=2
       - HOME=/tmp/browser-home
       - XDG_CACHE_HOME=/tmp/browser-cache
@@ -158,6 +206,16 @@ services:
       - HTTPS_PROXY=http://fetch-proxy:8888
       - NO_PROXY=searxng,browser,localhost,127.0.0.1
       - NETWORK_ROUTE=direct
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - ADMIN_SESSION_TTL_SECONDS=${ADMIN_SESSION_TTL_SECONDS:-43200}
+      - TOKEN_PEPPER=${TOKEN_PEPPER:-}
+      - EGRESS_CONTROL_URL=http://172.29.0.40:8892
+      - EGRESS_BOOTSTRAP_ENABLED=${EGRESS_BOOTSTRAP_ENABLED:-false}
+      - EGRESS_BOOTSTRAP_PROXY_URL=${EGRESS_BOOTSTRAP_PROXY_URL:-}
+      - EGRESS_BOOTSTRAP_PROXY_USERNAME=${EGRESS_BOOTSTRAP_PROXY_USERNAME:-}
+      - EGRESS_BOOTSTRAP_PROXY_PASSWORD=${EGRESS_BOOTSTRAP_PROXY_PASSWORD:-}
     depends_on:
       dns:
         condition: service_started

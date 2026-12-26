@@ -209,6 +209,31 @@ The bundled extraction paths validate destinations and redirects, bound fetched 
 | `/providers/health` | GET | Summarize provider health from recorded live attempts |
 | `/providers/stats` | GET | Rolling provider/SearXNG attempt telemetry |
 
+### Admin panel
+
+The admin UI is served from the same API port under `/web` (for example
+`http://192.168.3.30:3939/web`). It is protected by a username/password login
+with an HttpOnly session cookie; API clients continue to use Bearer tokens.
+
+- `ADMIN_USERNAME` / `ADMIN_PASSWORD_HASH` (or bootstrap `ADMIN_PASSWORD`) create
+  the first administrator on startup.
+- `GET/POST/PATCH/DELETE /web/api/tokens` manage multiple API tokens. Tokens are
+  stored hashed, can be enabled/disabled/rotated/revoked, and a complete token
+  is only returned once at creation or rotation.
+- The existing `AGENT_SEARCH_TOKEN` is migrated into the token store as
+  `legacy-env` while preserving existing clients.
+- `GET/PUT /web/api/proxy` and `POST /web/api/proxy/test` control the egress
+  proxy switch for search, API/content fetching, and browser traffic. The
+  `egress-proxy` service reads the shared config for each connection, so
+  changes take effect on the next connection without restarting SearXNG.
+- The panel's Guide tab contains API, MCP, and OpenClaw examples.
+
+The egress switch is managed through a small JSON file in the
+`agent-search-data` volume. It supports an HTTP/HTTPS upstream proxy, optional
+credentials, NO_PROXY entries, a master switch, and independent `search`,
+`api`, and `browser` channel switches. If an enabled upstream proxy fails, the
+request fails instead of silently falling back to direct egress.
+
 ## Quick examples
 
 ### Search with content extraction
@@ -498,6 +523,12 @@ Environment variables (set in `docker-compose.yml` or `.env`):
 | `SQLITE_VACUUM_MIN_DELETED_ROWS` | `1000` | Run `VACUUM` only when a maintenance pass deletes at least this many rows; set `0` to disable threshold vacuum |
 | `AGENT_SEARCH_TOKEN` | *(empty)* | Bearer token for auth (optional) |
 | `ADAPTERS_DIR` | `/app/adapters` | Path to pluggable adapter modules |
+| `ADMIN_USERNAME` | `admin` | Admin panel username |
+| `ADMIN_PASSWORD_HASH` | *(empty)* | Argon2 hash for the first admin account (preferred) |
+| `ADMIN_PASSWORD` | *(empty)* | Bootstrap admin password when no hash is supplied |
+| `TOKEN_PEPPER` | *(empty)* | Optional HMAC pepper for hashed API tokens; keep stable once tokens exist |
+| `EGRESS_BOOTSTRAP_ENABLED` | `false` | Seed the egress master switch on first startup |
+| `EGRESS_BOOTSTRAP_PROXY_URL` | *(empty)* | Seed upstream proxy URL, e.g. `http://192.168.3.232:7897` |
 
 ## Limitations and security notes
 

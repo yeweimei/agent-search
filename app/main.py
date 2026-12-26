@@ -33,14 +33,18 @@ import threading
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import AsyncGenerator
 from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, Query, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
+from app.admin.routes import router as admin_router
+from app.admin.store import get_store
 from app.cache import Cache
 from app.content_cache import ContentCache
 from app.dedup import deduplicate_with_scoring
@@ -128,6 +132,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         content_cache = ContentCache()
     if evolver is None:
         evolver = Evolver()
+    try:
+        get_store().bootstrap(static_token=_AUTH_TOKEN)
+    except Exception as exc:
+        logger.error("Admin bootstrap failed: %s", exc)
 
     maintenance_lock = threading.Lock()
 
@@ -206,12 +214,38 @@ _AUTH_TOKEN = os.getenv("AGENT_SEARCH_TOKEN", "")
 
 @app.middleware("http")
 async def auth_middleware(request, call_next):
-    """Bearer token auth. Skips system probes for monitoring."""
-    if _AUTH_TOKEN and request.url.path not in {"/health", "/live", "/ready"}:
-        auth_header = request.headers.get("Authorization", "")
-        if not auth_header.startswith("Bearer ") or not secrets.compare_digest(auth_header[7:], _AUTH_TOKEN):
-            from fastapi.responses import JSONResponse
-            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+    """Bearer token auth for APIs; admin UI uses its own session auth."""
+    path = request.url.path
+    if path in {"/health", "/live", "/ready"} or path == "/web" or path.startswith("/web/"):
+        return await call_next(request)
+
+    auth_header = request.headers.get("Authorization", "")
+    supplied = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+    store = None
+    try:
+        store = get_store()
+        required = bool(_AUTH_TOKEN) or store.auth_required()
+    except Exception as exc:
+        logger.warning("Token store unavailable; using static token only: %s", exc)
+        required = bool(_AUTH_TOKEN)
+
+    if not required:
+        return await call_next(request)
+
+    valid = False
+    if supplied:
+        if store is None:
+            valid = bool(_AUTH_TOKEN) and secrets.compare_digest(supplied, _AUTH_TOKEN)
+        elif _AUTH_TOKEN and secrets.compare_digest(supplied, _AUTH_TOKEN):
+            # Once the legacy token is bootstrapped into the store, the store's
+            # enabled/revoked state is authoritative; before that, env token is accepted.
+            legacy_row = store.find_token_by_value(supplied)
+            valid = True if legacy_row is None else store.verify_token(supplied) is not None
+        else:
+            valid = store.verify_token(supplied) is not None
+
+    if not valid:
+        return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
     return await call_next(request)
 
 
@@ -232,8 +266,8 @@ async def rate_limit_middleware(request, call_next):
         _safe_log_value(query),
     )
 
-    # Liveness is a local process probe and must remain cheap under pressure.
-    if path == "/live":
+    # Liveness and the LAN-only admin UI have their own limits/auth.
+    if path == "/live" or path == "/web" or path.startswith("/web/"):
         return await call_next(request)
 
     # Global circuit breaker — protect SearXNG and external sources
@@ -1987,3 +2021,27 @@ async def engines() -> list[EngineInfo]:
         ]
     except Exception:
         raise HTTPException(status_code=502, detail="Could not fetch engine list from SearXNG")
+
+
+# ---------------------------------------------------------------------------
+# Admin panel (LAN-only)
+# ---------------------------------------------------------------------------
+
+app.include_router(admin_router)
+
+_WEB_DIR = Path(__file__).parent / "web"
+if (_WEB_DIR / "assets").is_dir():
+    app.mount(
+        "/web/assets",
+        StaticFiles(directory=str(_WEB_DIR / "assets")),
+        name="admin-web-assets",
+    )
+
+
+@app.get("/web", include_in_schema=False)
+@app.get("/web/", include_in_schema=False)
+async def admin_web_index():
+    index = _WEB_DIR / "index.html"
+    if not index.exists():
+        raise HTTPException(status_code=404, detail="Admin UI is not installed")
+    return FileResponse(index)

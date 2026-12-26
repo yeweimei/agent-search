@@ -30,4 +30,5 @@ dns/
 # examples/ is publishable (secrets stripped) — don't ignore it
 
 .venv-mcp/
+.venv-dev/
 .audit_*.py

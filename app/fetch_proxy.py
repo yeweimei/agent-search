@@ -19,6 +19,10 @@ logger = logging.getLogger("agentsearch.fetch_proxy")
 LISTEN_HOST = os.getenv("FETCH_PROXY_HOST", "0.0.0.0")
 LISTEN_PORT = int(os.getenv("FETCH_PROXY_PORT", "8888"))
 TOR_PROXY = os.getenv("FETCH_PROXY_TOR", "").strip()
+EGRESS_PROXY_HOST = os.getenv("EGRESS_PROXY_HOST", "").strip()
+EGRESS_API_PORT = int(os.getenv("EGRESS_API_PORT", "0") or 0)
+EGRESS_BROWSER_PORT = int(os.getenv("EGRESS_BROWSER_PORT", "0") or 0)
+BROWSER_LISTEN_PORT = int(os.getenv("FETCH_PROXY_BROWSER_PORT", "0") or 0)
 MAX_HEADER_BYTES = int(os.getenv("FETCH_PROXY_MAX_HEADER_BYTES", "65536"))
 CONNECT_TIMEOUT = float(os.getenv("FETCH_PROXY_CONNECT_TIMEOUT", "15"))
 MAX_CONCURRENT = max(1, int(os.getenv("FETCH_PROXY_MAX_CONCURRENT", "64")))
@@ -131,12 +135,59 @@ async def _open_tor_ip(address: str, port: int) -> tuple[asyncio.StreamReader, a
     return reader, writer
 
 
-async def _open_destination(host: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+async def _open_egress_tunnel(
+    host: str, port: int, egress_port: int
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    if not EGRESS_PROXY_HOST:
+        raise OSError("Egress proxy host is not configured")
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(EGRESS_PROXY_HOST, egress_port), CONNECT_TIMEOUT
+    )
+    try:
+        authority_host = f"[{host}]" if ":" in host else host
+        authority = f"{authority_host}:{port}"
+        writer.write(
+            f"CONNECT {authority} HTTP/1.1\r\n"
+            f"Host: {authority}\r\n\r\n".encode("ascii")
+        )
+        await writer.drain()
+        header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), CONNECT_TIMEOUT)
+    except Exception as exc:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        raise OSError(f"Egress proxy handshake failed: {exc}") from exc
+    status_line = header.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+    status_parts = status_line.split(" ", 2)
+    if len(status_parts) < 2 or status_parts[1] != "200":
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        raise OSError(f"Egress proxy rejected tunnel: {status_line[:160]}")
+    return reader, writer
+
+
+async def _open_destination(
+    host: str, port: int, egress_port: int | None = None
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     if TOR_PROXY:
         address = await _tor_resolve(host)
         return await _open_tor_ip(address, port)
+
+    addresses = _resolve_direct(host, port)
+    if EGRESS_PROXY_HOST:
+        if not egress_port:
+            raise OSError("Egress proxy port is not configured")
+        # The egress proxy validates again and keeps the original hostname so
+        # the upstream proxy can apply domain rules and clients keep SNI.
+        return await _open_egress_tunnel(host, port, egress_port)
+
     last_error: Exception | None = None
-    for address in _resolve_direct(host, port):
+    for address in addresses:
         try:
             return await asyncio.wait_for(
                 asyncio.open_connection(address, port), CONNECT_TIMEOUT
@@ -171,7 +222,11 @@ async def _reject(writer: asyncio.StreamWriter, status: int, reason: str) -> Non
     writer.close()
 
 
-async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _handle_client(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    egress_port: int | None = None,
+) -> None:
     upstream_writer: asyncio.StreamWriter | None = None
     try:
         header = await reader.readuntil(b"\r\n\r\n")
@@ -190,7 +245,7 @@ async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWri
             return
         if method.upper() == "CONNECT":
             host, port = _split_host_port(target, 443)
-            upstream_reader, upstream_writer = await _open_destination(host, port)
+            upstream_reader, upstream_writer = await _open_destination(host, port, egress_port)
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
         else:
@@ -200,7 +255,7 @@ async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWri
             if parsed.scheme == "https":
                 raise UnsafeURLError("HTTPS proxy requests must use CONNECT")
             host, port = parsed.hostname, parsed.port or 80
-            upstream_reader, upstream_writer = await _open_destination(host, port)
+            upstream_reader, upstream_writer = await _open_destination(host, port, egress_port)
             path = parsed.path or "/"
             if parsed.query:
                 path += f"?{parsed.query}"
@@ -223,13 +278,17 @@ async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWri
             writer.close()
 
 
-async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def handle_client(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    egress_port: int | None = None,
+) -> None:
     """Reject excess proxy work promptly instead of building an unbounded queue."""
     acquired = False
     try:
         await asyncio.wait_for(_capacity.acquire(), timeout=0.1)
         acquired = True
-        await _handle_client(reader, writer)
+        await _handle_client(reader, writer, egress_port)
     except asyncio.TimeoutError:
         await _reject(writer, 503, "Fetch proxy is at capacity")
     finally:
@@ -238,15 +297,33 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
 
 
 async def main() -> None:
-    server = await asyncio.start_server(
-        handle_client,
-        LISTEN_HOST,
-        LISTEN_PORT,
-        limit=MAX_HEADER_BYTES + 1,
-    )
-    logger.info("Validating fetch proxy listening on %s:%s", LISTEN_HOST, LISTEN_PORT)
-    async with server:
-        await server.serve_forever()
+    listeners: list[tuple[int, int | None, str]] = [
+        (LISTEN_PORT, EGRESS_API_PORT or None, "api"),
+    ]
+    if BROWSER_LISTEN_PORT > 0:
+        listeners.append((BROWSER_LISTEN_PORT, EGRESS_BROWSER_PORT or None, "browser"))
+    servers = []
+    for listen_port, egress_port, label in listeners:
+        server = await asyncio.start_server(
+            lambda r, w, ep=egress_port: handle_client(r, w, ep),
+            LISTEN_HOST,
+            listen_port,
+            limit=MAX_HEADER_BYTES + 1,
+        )
+        servers.append(server)
+        logger.info(
+            "Validating fetch proxy (%s) listening on %s:%s (egress port=%s)",
+            label,
+            LISTEN_HOST,
+            listen_port,
+            egress_port,
+        )
+    try:
+        await asyncio.gather(*(server.serve_forever() for server in servers))
+    finally:
+        for server in servers:
+            server.close()
+            await server.wait_closed()
 
 
 if __name__ == "__main__":
