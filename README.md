@@ -212,7 +212,7 @@ The bundled extraction paths validate destinations and redirects, bound fetched 
 ### Admin panel
 
 The admin UI is served from the same API port under `/web` (for example
-`http://192.168.3.30:3939/web`). It is protected by a username/password login
+`http://<nas-lan-ip>:3939/web`). It is protected by a username/password login
 with an HttpOnly session cookie; API clients continue to use Bearer tokens.
 
 - `ADMIN_USERNAME` / `ADMIN_PASSWORD_HASH` (or bootstrap `ADMIN_PASSWORD`) create
@@ -233,6 +233,10 @@ The egress switch is managed through a small JSON file in the
 credentials, NO_PROXY entries, a master switch, and independent `search`,
 `api`, and `browser` channel switches. If an enabled upstream proxy fails, the
 request fails instead of silently falling back to direct egress.
+
+See [docs/deploy-example.md](docs/deploy-example.md) for a sanitized end-to-end
+deployment example covering admin hash setup, multi-token migration, reverse
+proxy paths, MCP configuration, and the dynamic egress switch.
 
 ## Quick examples
 
@@ -528,7 +532,7 @@ Environment variables (set in `docker-compose.yml` or `.env`):
 | `ADMIN_PASSWORD` | *(empty)* | Bootstrap admin password when no hash is supplied |
 | `TOKEN_PEPPER` | *(empty)* | Optional HMAC pepper for hashed API tokens; keep stable once tokens exist |
 | `EGRESS_BOOTSTRAP_ENABLED` | `false` | Seed the egress master switch on first startup |
-| `EGRESS_BOOTSTRAP_PROXY_URL` | *(empty)* | Seed upstream proxy URL, e.g. `http://192.168.3.232:7897` |
+| `EGRESS_BOOTSTRAP_PROXY_URL` | *(empty)* | Seed upstream proxy URL, e.g. `http://<proxy-host>:7897` |
 
 ## Limitations and security notes
 
