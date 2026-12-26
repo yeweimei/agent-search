@@ -47,7 +47,7 @@ async def render(request: RenderRequest) -> dict:
 
 
 class SearchRequest(BaseModel):
-    provider: Literal["duckduckgo", "bing"]
+    provider: Literal["duckduckgo", "bing", "quark"]
     query: str = Field(min_length=1, max_length=1000, pattern=r"\S")
     count: int = Field(default=10, ge=1, le=20)
 
@@ -66,9 +66,9 @@ async def search(request: SearchRequest) -> dict:
                 return BrowserRenderResult(url=url, error="Browser provider cooling down after a failure",
                                            blocked_reason="cooldown")
             return await render_browser_page_local(url, max_links=request.count, max_chars=2000,
-                                                   timeout_ms=12000, _search_provider=request.provider)
+                                                   timeout_ms=15000, _search_provider=request.provider)
     try:
-        result = await asyncio.wait_for(attempt(), timeout=18)
+        result = await asyncio.wait_for(attempt(), timeout=24)
     except TimeoutError:
         result = BrowserRenderResult(url=url, error="Browser discovery timed out", blocked_reason="timeout")
     if not result.success and result.blocked_reason not in {"cooldown", "no_results"}:

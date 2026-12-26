@@ -58,6 +58,11 @@ from app.fetch_security import SafeAsyncHTTPTransport
 from app.source_tracer import trace_sources, get_institution_registry
 from app.database import query_db
 from app.search_providers import browser_discovery_available, provider_by_name, providers_catalog
+from app.custom_engines import (
+    CUSTOM_ENGINE_NAMES,
+    CUSTOM_ENGINE_SPECS,
+    query_custom_engine,
+)
 from app.models import (
     AdaptReportRequest,
     AdaptStatsResponse,
@@ -706,6 +711,20 @@ async def _enabled_engine_catalog() -> dict[str, EngineDescriptor]:
         if descriptor.shortcut:
             catalog[_engine_key(descriptor.shortcut)] = descriptor
 
+    # AgentSearch-native optional engines (not part of the SearXNG catalog).
+    for spec in CUSTOM_ENGINE_SPECS:
+        name = str(spec["name"])
+        if _engine_key(name) in disabled:
+            continue
+        descriptor = EngineDescriptor(
+            name=name,
+            shortcut=str(spec["shortcut"]),
+            categories=[str(c).lower() for c in spec["categories"]],
+        )
+        catalog[_engine_key(descriptor.name)] = descriptor
+        if descriptor.shortcut:
+            catalog[_engine_key(descriptor.shortcut)] = descriptor
+
     return catalog
 
 
@@ -775,6 +794,9 @@ async def _default_search_engine_selection() -> EngineSelection | None:
         return None
     unique: dict[str, EngineDescriptor] = {}
     for descriptor in catalog.values():
+        if descriptor.name in CUSTOM_ENGINE_NAMES:
+            # Optional custom engines never join the unrequested default pool.
+            continue
         unique[descriptor.name] = descriptor
     if not unique:
         raise HTTPException(status_code=503, detail="No search engines are enabled in AgentSearch")
@@ -797,7 +819,7 @@ def _supports_site_search(selection: EngineSelection | None) -> bool:
     return all(site_categories.intersection(engine.categories) for engine in selection.engines)
 
 
-async def _query_searxng(
+async def _query_searxng_remote(
     query: str,
     count: int = 10,
     engines: str | None = None,
@@ -830,6 +852,88 @@ async def _query_searxng(
         upstream_errors=upstream_errors,
         unresponsive_engines=unresponsive_engines,
         response_time_ms=round((time.monotonic() - start) * 1000, 1),
+    )
+
+
+_CUSTOM_ENGINE_BY_KEY = {_engine_key(spec["name"]): str(spec["name"]) for spec in CUSTOM_ENGINE_SPECS}
+
+
+def _split_custom_engine_param(engines: str | None) -> tuple[list[str], list[str]]:
+    if not engines:
+        return [], []
+    custom: list[str] = []
+    remaining: list[str] = []
+    for raw in _split_engine_list(engines):
+        canonical = _CUSTOM_ENGINE_BY_KEY.get(_engine_key(raw))
+        if canonical:
+            if canonical not in custom:
+                custom.append(canonical)
+        else:
+            remaining.append(raw)
+    return custom, remaining
+
+
+async def _query_searxng(
+    query: str,
+    count: int = 10,
+    engines: str | None = None,
+    categories: str | None = None,
+    timeout: float | None = None,
+) -> SearxngQueryResponse:
+    """Route a query to SearXNG and/or selected AgentSearch-native custom engines."""
+    custom_names, remaining = _split_custom_engine_param(engines)
+    if not custom_names:
+        return await _query_searxng_remote(
+            query, count=count, engines=engines, categories=categories, timeout=timeout
+        )
+
+    async def _custom_part(name: str) -> SearxngQueryResponse:
+        outcome = await query_custom_engine(name, query, count * 2)
+        if outcome.error:
+            reason = outcome.error if outcome.error.startswith(name) else f"{name}: {outcome.error}"
+            return SearxngQueryResponse(
+                results=[],
+                upstream_status="error",
+                upstream_errors=[reason],
+                unresponsive_engines=[name],
+            )
+        return SearxngQueryResponse(results=outcome.results, upstream_status="ok")
+
+    coroutines = []
+    include_searxng = bool(remaining) or not engines
+    if include_searxng:
+        async def _safe_searxng() -> SearxngQueryResponse:
+            try:
+                return await _query_searxng_remote(
+                    query,
+                    count=count,
+                    engines=(",".join(remaining) if remaining else None),
+                    categories=categories,
+                    timeout=timeout,
+                )
+            except httpx.HTTPError as exc:
+                return SearxngQueryResponse(
+                    results=[],
+                    upstream_status="error",
+                    upstream_errors=[f"SearXNG error: {_safe_log_value(exc)}"],
+                    unresponsive_engines=[],
+                )
+        coroutines.append(_safe_searxng())
+
+    for name in custom_names:
+        coroutines.append(_custom_part(name))
+
+    parts: list[SearxngQueryResponse] = list(await asyncio.gather(*coroutines))
+    merged_results: list[dict] = []
+    for part in parts:
+        merged_results.extend(part.results)
+    meta = _upstream_metadata(*parts)
+    return SearxngQueryResponse(
+        results=merged_results[:count * (3 + 2 * len(custom_names))],
+        upstream_status=meta["upstream_status"],
+        upstream_errors=meta["upstream_errors"],
+        unresponsive_engines=meta["unresponsive_engines"],
+        response_time_ms=round(sum(p.response_time_ms for p in parts), 1),
     )
 
 
@@ -2080,7 +2184,7 @@ async def _raw_searxng_engines() -> list[EngineInfo]:
         resp = await http_client.get(f"{SEARXNG_URL}/config", timeout=5.0)
         resp.raise_for_status()
         data = resp.json()
-        return [
+        items = [
             EngineInfo(
                 name=e.get("name", ""),
                 shortcut=e.get("shortcut", ""),
@@ -2089,6 +2193,16 @@ async def _raw_searxng_engines() -> list[EngineInfo]:
             )
             for e in data.get("engines", [])
         ]
+        items.extend(
+            EngineInfo(
+                name=str(spec["name"]),
+                shortcut=str(spec["shortcut"]),
+                enabled=True,
+                categories=list(spec["categories"]),
+            )
+            for spec in CUSTOM_ENGINE_SPECS
+        )
+        return items
     except Exception:
         raise HTTPException(status_code=502, detail="Could not fetch engine list from SearXNG")
 

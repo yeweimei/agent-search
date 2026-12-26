@@ -617,7 +617,7 @@ def browser_discovery_available() -> bool:
 async def browser_search_request(provider: str, query: str, count: int) -> dict:
     """Call only the configured internal worker, with bounded time and bytes."""
     async def request():
-        async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=28, trust_env=False) as client:
             async with client.stream("POST", os.environ["BROWSER_SERVICE_URL"].rstrip("/") + "/search",
                                      json={"provider": provider, "query": query, "count": min(count, 20)}) as response:
                 response.raise_for_status()
@@ -634,7 +634,7 @@ async def browser_search_request(provider: str, query: str, count: int) -> dict:
             if not isinstance(row, dict) or any(not isinstance(row.get(k), str) for k in ("url", "title", "content")):
                 raise ValueError("Invalid browser result")
         return data
-    return await asyncio.wait_for(request(), timeout=20)
+    return await asyncio.wait_for(request(), timeout=28)
 
 
 class BrowserDiscoveryProvider(SearchProvider):

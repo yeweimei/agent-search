@@ -778,6 +778,8 @@
     const insecureFlag = window.location.protocol === 'http:' ? ',\n        "--allow-insecure-http"' : '';
     const curl = `curl -sS '${origin}/search?q=OpenClaw&count=5' \\\n  -H 'Authorization: Bearer <TOKEN>'`;
     const read = `curl -sS '${origin}/read?url=https%3A%2F%2Fexample.com' \\\n  -H 'Authorization: Bearer <TOKEN>'`;
+    // MCP equivalent: search tool arguments {"query": "小米汽车", "engines": "baidu-direct,quark"}
+    const customEngine = `curl -sS -G '${origin}/search' --data-urlencode 'q=小米汽车' --data-urlencode 'engines=bing,baidu-direct' \\\n  -H 'Authorization: Bearer <TOKEN>'`;
     const mcpHttp = `{
   "mcp": {
     "servers": {
@@ -819,7 +821,9 @@
         <div class="copy-wrap"><button class="btn btn-sm btn-outline-light copy-btn" type="button" onclick="copyElement('guide-code-4')">复制</button><pre class="code-block" id="guide-code-4">${esc(mcp)}</pre></div></div></div>
       <div class="card guide-section"><div class="card-body"><h2>5. OpenClaw 注册示例（stdio 版）</h2><p>当前实例已注册为 <span class="mono">agent-search</span>；在另一台机器上使用时请替换 MCP 可执行文件路径。</p>
         <div class="copy-wrap"><button class="btn btn-sm btn-outline-light copy-btn" type="button" onclick="copyElement('guide-code-5')">复制</button><pre class="code-block" id="guide-code-5">${esc(openclaw)}</pre></div></div></div>
-      <div class="card guide-section"><div class="card-body"><h2>6. 可用 MCP 工具</h2><p>接入后可用的主要工具：</p><pre class="code-view">search / search_strategy / search_extract / deep_search / policy_search / source_search / source_institutions / read_url / browser_fetch / read_batch / news / search_jobs / health / engines / providers_health / providers_stats</pre></div></div>`;
+      <div class="card guide-section"><div class="card-body"><h2>6. 可用 MCP 工具</h2><p>接入后可用的主要工具：</p><pre class="code-view">search / search_strategy / search_extract / deep_search / policy_search / source_search / source_institutions / read_url / browser_fetch / read_batch / news / search_jobs / health / engines / providers_health / providers_stats</pre></div></div>
+      <div class="card guide-section"><div class="card-body"><h2>7. 可选补充引擎（baidu-direct / quark）</h2><p>这两个内置引擎默认<strong>不参与默认搜索</strong>（即使面板中为启用状态），避免它们的风控或渲染耗时拖慢常规查询。需要时在 <span class="mono">engines</span> 参数里显式指定（可单独用，也可与 bing 等引擎混用）：<span class="mono">baidu-direct</span> 为百度直连（内置 Cookie 预热、请求限频与验证码熔断冷却，默认不依赖代理）；<span class="mono">quark</span> 为夸克搜索（通过浏览器 worker 渲染，单次约数秒）。MCP 的 <span class="mono">search</span> 工具对应参数为 <span class="mono">{"query": "小米汽车", "engines": "baidu-direct"}</span>。</p>
+        <div class="copy-wrap"><button class="btn btn-sm btn-outline-light copy-btn" type="button" onclick="copyElement('guide-code-7')">复制</button><pre class="code-block" id="guide-code-7">${esc(customEngine)}</pre></div></div></div>`;
   }
 
   async function copyElement(id) {

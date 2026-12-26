@@ -5,6 +5,16 @@ release. Use semantic version tags such as `v2.0.1`.
 
 ## Unreleased
 
+- Added two optional AgentSearch-native engines for direct/no-proxy regions:
+  `baidu-direct` (Baidu HTML via `curl_cffi` TLS impersonation, cookie warmup,
+  strict minimum-interval throttling, and a circuit breaker with automatic
+  cooldown on CAPTCHA pages) and `quark` (Quark search rendered through the
+  browser worker's `/search` adapter, inheriting worker concurrency limits and
+  failure cooldowns). Both appear in `/engines` and the admin engine tab with
+  standard enable/disable toggles, but never join the unrequested default
+  search pool. Call them explicitly via `engines=baidu-direct`,
+  `engines=quark`, or mixed with SearXNG engines (e.g. `engines=bing,baidu-direct`).
+
 - Added a password-protected admin panel at `/web`: admin sessions with CSRF
   protection, hashed multi-token management (create/enable/disable/rotate/
   revoke), API/MCP guide, search and read tests, and dynamic egress proxy

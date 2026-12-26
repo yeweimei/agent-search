@@ -36,6 +36,7 @@ BROWSER_PROXY_URL = os.getenv("BROWSER_PROXY_URL", "").strip()
 BROWSER_RENDER_TIMEOUT_MS = int(os.getenv("BROWSER_RENDER_TIMEOUT_MS", "15000"))
 BROWSER_RENDER_MAX_LINKS = int(os.getenv("BROWSER_RENDER_MAX_LINKS", "50"))
 BROWSER_RENDER_MAX_HTML_CHARS = int(os.getenv("BROWSER_RENDER_MAX_HTML_CHARS", "500000"))
+BROWSER_SEARCH_MAX_HTML_CHARS = int(os.getenv("BROWSER_SEARCH_MAX_HTML_CHARS", "2000000"))
 BROWSER_SERVICE_MAX_CONCURRENT = max(1, int(os.getenv("BROWSER_SERVICE_MAX_CONCURRENT", "2")))
 _service_capacity = asyncio.Semaphore(BROWSER_SERVICE_MAX_CONCURRENT)
 BROWSER_RENDER_BLOCKED_DOMAINS = {
@@ -227,6 +228,7 @@ async def render_browser_page_local(
 
     browser = None
     context = None
+    page = None
     try:
         async with async_playwright() as pw:
             executable_path = _default_chromium_path()
@@ -280,11 +282,27 @@ async def render_browser_page_local(
 
             await page.route("**/*", _route)
             response = await page.goto(url, wait_until="domcontentloaded", timeout=effective_timeout_ms)
-            try:
-                await page.wait_for_load_state("networkidle", timeout=min(3000, effective_timeout_ms))
-            except PlaywrightTimeoutError:
-                # Network-idle is best effort; DOM content is enough for extraction.
-                pass
+            if _search_provider:
+                # Search pages hydrate results after shell HTML; networkidle can
+                # fire during an early quiet window before result cards exist.
+                from app.browser_search import search_result_selector
+                try:
+                    await page.wait_for_selector(
+                        search_result_selector(_search_provider),
+                        timeout=min(6000, effective_timeout_ms),
+                    )
+                except Exception:
+                    pass
+                try:
+                    await page.wait_for_timeout(800)
+                except Exception:
+                    pass
+            else:
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=min(3000, effective_timeout_ms))
+                except PlaywrightTimeoutError:
+                    # Network-idle is best effort; DOM content is enough for extraction.
+                    pass
             final_url = page.url
             if not is_safe_url(final_url, verbose=True):
                 return _result(
@@ -306,7 +324,7 @@ async def render_browser_page_local(
             title = await page.title()
             html = await page.evaluate(
                 "(limit) => (document.documentElement?.outerHTML || '').slice(0, limit)",
-                BROWSER_RENDER_MAX_HTML_CHARS,
+                BROWSER_SEARCH_MAX_HTML_CHARS if _search_provider else BROWSER_RENDER_MAX_HTML_CHARS,
             )
             try:
                 body_text = await page.evaluate(
@@ -325,7 +343,7 @@ async def render_browser_page_local(
                     blocked_reason="http_error",
                 )
 
-            challenge_detected = (search_challenge(title, body_text, html) if _search_provider else
+            challenge_detected = (search_challenge(title, body_text, html, provider=_search_provider) if _search_provider else
                                   detect_browser_challenge(title, body_text, html))
             if challenge_detected:
                 return _result(
@@ -370,6 +388,11 @@ async def render_browser_page_local(
     except Exception as exc:
         return _result(error=f"{type(exc).__name__}: {exc}")
     finally:
+        if page is not None and hasattr(page, "unroute_all"):
+            try:
+                await page.unroute_all(behavior="ignoreErrors")
+            except Exception:
+                pass
         if context is not None:
             try:
                 await context.close()

@@ -132,6 +132,8 @@ Run `./scripts/prepare-searxng.sh` to create ignored local runtime files at `sea
 
 Because SearXNG is configured with `use_default_settings: true`, your live instance may expose additional enabled engines from the installed SearXNG catalog. Use the `engines=` query parameter to request specific engines, and use `/engines` to verify what is available in that deployment.
 
+AgentSearch also provides two optional built-in engines that do not run inside SearXNG: `baidu-direct` (Baidu HTML fetched with `curl_cffi` TLS impersonation, cookie warmup, rate limiting and automatic CAPTCHA cooldown) and `quark` (Quark search rendered by the browser worker's `/search` endpoint). Both are listed in `/engines` and manageable in the admin engine tab, but are excluded from the unrequested default search pool. Opt in explicitly with `engines=baidu-direct`, `engines=quark`, or combine them with SearXNG engines such as `engines=bing,baidu-direct`. `baidu-direct` connects directly to Baidu (`trust_env=False`) and is intended for low-frequency queries; if Baidu serves a CAPTCHA page twice it pauses for `BAIDU_DIRECT_COOLDOWN` seconds and reports the reason in `meta.upstream_errors`.
+
 Strategy modes can also use direct no-key providers for vertical search. These do not require paid search APIs: GitHub repository search, MDN search, Docker Hub search, PyPI package metadata, Wikipedia, Wikidata, Hacker News, arXiv, Crossref, OpenAlex, and Semantic Scholar are called directly when a mode selects them. SearXNG remains the broad-web provider for Google/Bing/Brave/DuckDuckGo-style engines, but Google, Startpage, Yahoo, and Reddit are best-effort explicit sources rather than defaults because they are commonly blocked or empty.
 
 ## Why not just use SearXNG directly?
@@ -627,6 +629,9 @@ Environment variables (set in `docker-compose.yml` or `.env`):
 | `SEARXNG_BACKUP_GID` | `1001` | Group GID that can write `./searxng-backups` |
 | `SEARXNG_HEALTH_TIMEOUT` | `45` | Seconds `searxng-ctl` waits for `/healthz` + `/config` after restarting SearXNG |
 | `MCP_LOCAL_API_URL` | `http://127.0.0.1:3939` | Loopback API URL used by the hosted `/mcp` endpoint for tool calls (override only in tests) |
+| `BAIDU_DIRECT_MIN_INTERVAL` | `4.0` | Minimum seconds between outbound Baidu direct requests (cookie warmup and search calls alike) |
+| `BAIDU_DIRECT_COOLDOWN` | `900` | Seconds to pause Baidu direct queries after repeated anti-bot CAPTCHA responses |
+| `BAIDU_DIRECT_TIMEOUT` | `8.0` | Per-request timeout (seconds) for Baidu direct HTTP calls |
 
 ## Limitations and security notes
 

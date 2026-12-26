@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
+import re
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 
 from bs4 import BeautifulSoup
@@ -13,16 +15,20 @@ from app.fetch_policy import is_safe_url
 SEARCH_PAGES = {
     "duckduckgo": "https://html.duckduckgo.com/html/",
     "bing": "https://www.bing.com/search",
+    "quark": "https://www.quark.cn/s",
 }
 
 
-def search_challenge(title: str, text: str, html: str) -> bool:
+def search_challenge(title: str, text: str, html: str, provider: str | None = None) -> bool:
     """Recognize challenge pages without rejecting searches about CAPTCHAs."""
     soup = BeautifulSoup(html, "html.parser")
     if soup.select_one('#captcha, #b_captcha, form[action*="anomaly"], iframe[src*="recaptcha"]'):
         return True
     if title.strip().lower().startswith(("access denied", "just a moment", "attention required")):
         return True
+    if provider == "quark":
+        # Quark renders client-side; organic selectors are checked separately.
+        return "验证" in title or "安全验证" in text[:2000]
     return (not soup.select_one(".result__a, li.b_algo h2 a")
             and any(signal in text[:5000].lower() for signal in
                     ("verify you are human", "unusual traffic", "select all squares", "complete the following challenge")))
@@ -35,13 +41,25 @@ def search_url(provider: str, query: str) -> str:
     return SEARCH_PAGES[provider] + "?" + urlencode({"q": query})
 
 
+def search_result_selector(provider: str) -> str:
+    if provider == "quark":
+        return "div.qk-title-content a[href], div.qk-title a[href]"
+    return ".result__a" if provider == "duckduckgo" else "li.b_algo h2 a"
+
+
 def search_navigation_allowed(url: str, provider: str) -> bool:
     """Only the selected search origin/path can be a discovery document."""
     try:
         target, expected = urlparse(url), urlparse(SEARCH_PAGES[provider])
-        return (target.scheme == "https" and target.hostname == expected.hostname
-                and target.port in (None, 443) and not target.username and not target.password
-                and target.path.rstrip("/") == expected.path.rstrip("/"))
+        if (target.scheme != "https" or target.port not in (None, 443)
+                or target.username or target.password):
+            return False
+        if provider == "quark":
+            # Quark rewrites /s to /s/<opaque-id> after initial hydration.
+            return target.hostname == "www.quark.cn" and (
+                target.path.rstrip("/") == "/s" or bool(re.fullmatch(r"/s/[A-Za-z0-9]+", target.path))
+            )
+        return target.hostname == expected.hostname and target.path.rstrip("/") == expected.path.rstrip("/")
     except (KeyError, ValueError):
         return False
 
@@ -63,6 +81,13 @@ def result_url(href: str, provider: str) -> str | None:
             url = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True).decode("utf-8")
         target = urlparse(url)
         host = (target.hostname or "").lower()
+        if provider == "quark":
+            if (host == "quark.cn" or host.endswith(".quark.cn")
+                    or host == "sm.cn" or host.endswith(".sm.cn") or host.endswith(".uc.cn")):
+                return None
+            if len(url) > 4096 or target.scheme not in {"http", "https"} or target.username or target.password:
+                return None
+            return url if is_safe_url(url) else None
         if (host in {"bing.com", "www.bing.com", "duckduckgo.com", "www.duckduckgo.com", "html.duckduckgo.com"}
                 and target.path.rstrip("/") in {"", "/search", "/html", "/l", "/ck/a", "/images/search",
                                                  "/videos/search", "/news/search", "/copilotsearch", "/feedback.html"}):
@@ -74,9 +99,42 @@ def result_url(href: str, provider: str) -> str | None:
         return None
 
 
+def _extract_quark_results(soup: BeautifulSoup, count: int) -> list[dict]:
+    rows, seen = [], set()
+    for anchor in soup.select("div.qk-title-content a[href], div.qk-title a[href]"):
+        card = anchor.find_parent("section")
+        if card is not None and card.get("data-sc"):
+            try:
+                meta = json.loads(str(card.get("data-sc")))
+                if isinstance(meta, dict) and meta.get("ads"):
+                    continue
+            except (ValueError, TypeError):
+                pass
+        url = result_url(str(anchor.get("href", "")), "quark")
+        title = " ".join(anchor.get_text(" ", strip=True).split())[:500]
+        if not url or not title or url in seen:
+            continue
+        snippet = ""
+        if card is not None:
+            p_node = card.find("p")
+            if p_node is not None:
+                snippet = " ".join(p_node.get_text(" ", strip=True).split())
+            if not snippet or snippet == title:
+                text = " ".join(card.get_text(" ", strip=True).split())
+                snippet = text[len(title):].strip() if text.startswith(title) else text
+        rows.append({"title": title, "url": url, "content": snippet[:600],
+                     "engines": ["quark"]})
+        seen.add(url)
+        if len(rows) >= max(1, min(count, 20)):
+            break
+    return rows
+
+
 def extract_search_results(html: str, provider: str, count: int) -> list[dict]:
     """Extract organic result cards only; never mistake menus or ads for hits."""
     soup = BeautifulSoup(html, "html.parser")
+    if provider == "quark":
+        return _extract_quark_results(soup, count)
     selector = ".result" if provider == "duckduckgo" else "li.b_algo"
     rows, seen = [], set()
     for card in soup.select(selector)[:40]:
