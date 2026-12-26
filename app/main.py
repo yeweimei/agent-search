@@ -39,7 +39,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, Query, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -2102,10 +2102,21 @@ async def engines() -> list[EngineInfo]:
 app.include_router(admin_router)
 
 _WEB_DIR = Path(__file__).parent / "web"
+
+
+class _RevalidatingStaticFiles(StaticFiles):
+    """Serve admin assets with Cache-Control: no-cache so upgrades take effect immediately."""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 if (_WEB_DIR / "assets").is_dir():
     app.mount(
         "/web/assets",
-        StaticFiles(directory=str(_WEB_DIR / "assets")),
+        _RevalidatingStaticFiles(directory=str(_WEB_DIR / "assets")),
         name="admin-web-assets",
     )
 
@@ -2116,4 +2127,15 @@ async def admin_web_index():
     index = _WEB_DIR / "index.html"
     if not index.exists():
         raise HTTPException(status_code=404, detail="Admin UI is not installed")
-    return FileResponse(index)
+    html = index.read_text(encoding="utf-8")
+    assets = _WEB_DIR / "assets"
+    for name in ("style.css", "app.js"):
+        asset = assets / name
+        if asset.exists():
+            version = int(asset.stat().st_mtime)
+            html = re.sub(
+                rf"/web/assets/{re.escape(name)}(?:\?v=\d+)?",
+                f"/web/assets/{name}?v={version}",
+                html,
+            )
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})

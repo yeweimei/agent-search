@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -52,6 +53,14 @@ def test_admin_page_and_index_are_served_without_api_token(admin_env) -> None:
     response = client.get("/web")
     assert response.status_code == 200
     assert "AgentSearch" in response.text
+    assert response.headers.get("cache-control") == "no-cache"
+    asset_path = re.search(r"/web/assets/app\.js\?v=\d+", response.text)
+    assert asset_path, "index must reference a versioned app.js URL"
+    asset = client.get(asset_path.group(0))
+    assert asset.status_code == 200
+    assert asset.headers.get("cache-control") == "no-cache"
+    style_path = re.search(r"/web/assets/style\.css\?v=\d+", response.text)
+    assert style_path, "index must reference a versioned style.css URL"
     assert client.get("/web/assets/app.js").status_code == 200
 
 
