@@ -230,6 +230,11 @@ with an HttpOnly session cookie; API clients continue to use Bearer tokens.
   AgentSearch uses. Toggling is immediate and does not restart SearXNG; it
   does not rewrite SearXNG's native `settings.yml` engine definitions.
 - The panel's Guide tab contains API, MCP, and OpenClaw examples.
+- The UI is built on a locally vendored Bootstrap 5.3 bundle (no external CDN
+  or build step), uses a mobile offcanvas sidebar and responsive tables, and
+  exposes deep links such as `/web#engines`. The engine list is paginated and
+  can be filtered by AgentSearch-enabled, AgentSearch-disabled, or
+  SearXNG-disabled state.
 
 The egress switch is managed through a small JSON file in the
 `agent-search-data` volume. It supports an HTTP/HTTPS upstream proxy, optional

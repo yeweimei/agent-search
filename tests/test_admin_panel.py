@@ -62,6 +62,12 @@ def test_admin_page_and_index_are_served_without_api_token(admin_env) -> None:
     style_path = re.search(r"/web/assets/style\.css\?v=\d+", response.text)
     assert style_path, "index must reference a versioned style.css URL"
     assert client.get("/web/assets/app.js").status_code == 200
+    assert "/web/assets/vendor/bootstrap.min.css" in response.text
+    assert "/web/assets/vendor/bootstrap.bundle.min.js" in response.text
+    vendor_css = client.get("/web/assets/vendor/bootstrap.min.css")
+    vendor_js = client.get("/web/assets/vendor/bootstrap.bundle.min.js")
+    assert vendor_css.status_code == 200 and vendor_css.headers.get("cache-control") == "no-cache"
+    assert vendor_js.status_code == 200 and vendor_js.headers.get("cache-control") == "no-cache"
 
 
 def test_admin_login_session_and_logout(admin_env) -> None:

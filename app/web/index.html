@@ -4,146 +4,411 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgentSearch 管理面板</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232f63e0'/%3E%3Ctext x='32' y='42' font-family='Arial' font-size='28' font-weight='700' fill='white' text-anchor='middle'%3EAS%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/web/assets/vendor/bootstrap.min.css">
   <link rel="stylesheet" href="/web/assets/style.css">
 </head>
 <body>
-  <div id="login-view" class="login-view hidden">
-    <div class="login-card">
-      <div class="brand-mark">AS</div>
-      <h1>AgentSearch 管理面板</h1>
-      <p class="muted">私有搜索服务管理入口</p>
-      <form id="login-form" autocomplete="off">
-        <label>用户名<input id="login-username" name="username" autocomplete="username" required></label>
-        <label>密码<input id="login-password" name="password" type="password" autocomplete="current-password" required></label>
-        <div id="login-error" class="form-error hidden"></div>
-        <button type="submit" class="btn primary full">登录</button>
-      </form>
+  <div id="login-view" class="login-view d-none">
+    <div class="login-card card border-0 shadow-sm">
+      <div class="card-body p-4">
+        <span class="brand-mark">AS</span>
+        <h1 class="h4 mt-3 mb-1">AgentSearch 管理面板</h1>
+        <p class="text-secondary small mb-0">私有搜索服务管理入口</p>
+        <form id="login-form" autocomplete="off" class="mt-3">
+          <label class="form-label small" for="login-username">用户名</label>
+          <input id="login-username" name="username" class="form-control" autocomplete="username" required>
+          <label class="form-label small mt-3" for="login-password">密码</label>
+          <div class="input-group">
+            <input id="login-password" name="password" class="form-control" type="password" autocomplete="current-password" required>
+            <button class="btn btn-outline-secondary" type="button" id="login-eye" aria-label="显示密码">显示</button>
+          </div>
+          <div id="login-error" class="alert alert-danger py-2 small mt-3 d-none" role="alert"></div>
+          <button type="submit" class="btn btn-primary w-100 mt-4">登录</button>
+        </form>
+      </div>
     </div>
   </div>
 
-  <div id="app-view" class="app-view hidden">
-    <header class="topbar">
-      <div class="brand"><span class="brand-mark small">AS</span><div><strong>AgentSearch</strong><span class="topbar-sub">管理面板</span></div></div>
-      <div class="topbar-right"><span id="user-label" class="muted"></span><button id="logout-btn" class="btn ghost small">退出登录</button></div>
-    </header>
-    <div class="layout">
-      <nav class="sidebar" id="nav">
-        <button class="nav-item active" data-tab="overview">概览</button>
-        <button class="nav-item" data-tab="tokens">Token 管理</button>
-        <button class="nav-item" data-tab="engines">搜索引擎</button>
-        <button class="nav-item" data-tab="search">搜索测试</button>
-        <button class="nav-item" data-tab="read">正文读取</button>
-        <button class="nav-item" data-tab="proxy">代理设置</button>
-        <button class="nav-item" data-tab="guide">调用指南</button>
-      </nav>
-      <main class="content">
+  <div id="app-view" class="d-none">
+    <nav class="navbar topbar sticky-top border-bottom bg-white">
+      <div class="container-fluid px-3 px-lg-4">
+        <button class="btn btn-outline-secondary btn-sm d-lg-none me-2" type="button" data-bs-toggle="offcanvas" data-bs-target="#sidebar" aria-controls="sidebar" aria-label="打开菜单">☰</button>
+        <a class="navbar-brand d-flex align-items-center gap-2" href="#overview">
+          <span class="brand-mark small">AS</span>
+          <span class="d-flex align-items-baseline gap-2"><strong>AgentSearch</strong><span class="topbar-sub">管理面板</span></span>
+        </a>
+        <div class="dropdown ms-auto">
+          <button class="btn btn-link text-decoration-none dropdown-toggle text-body" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+            <span id="user-label"></span>
+          </button>
+          <ul class="dropdown-menu dropdown-menu-end shadow-sm">
+            <li><button class="dropdown-item" type="button" data-bs-toggle="modal" data-bs-target="#password-modal">修改密码</button></li>
+            <li><hr class="dropdown-divider"></li>
+            <li><button class="dropdown-item" type="button" id="logout-btn">退出登录</button></li>
+          </ul>
+        </div>
+      </div>
+    </nav>
+
+    <div class="app-shell d-flex">
+      <div class="offcanvas-lg offcanvas-start sidebar" tabindex="-1" id="sidebar" aria-labelledby="sidebar-label">
+        <div class="offcanvas-header border-bottom">
+          <h2 class="offcanvas-title h6 mb-0" id="sidebar-label">菜单</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="offcanvas" data-bs-target="#sidebar" aria-label="关闭"></button>
+        </div>
+        <div class="offcanvas-body">
+          <nav class="nav nav-pills flex-column w-100" id="nav" aria-label="主导航">
+            <div class="nav-group-label">运行</div>
+            <button class="nav-link nav-item text-start" data-tab="overview">概览</button>
+            <div class="nav-group-label">接入</div>
+            <button class="nav-link nav-item text-start" data-tab="tokens">Token 管理</button>
+            <button class="nav-link nav-item text-start" data-tab="guide">调用指南</button>
+            <div class="nav-group-label">配置</div>
+            <button class="nav-link nav-item text-start" data-tab="engines">搜索引擎</button>
+            <button class="nav-link nav-item text-start" data-tab="proxy">代理设置</button>
+            <div class="nav-group-label">调试</div>
+            <button class="nav-link nav-item text-start" data-tab="search">搜索测试</button>
+            <button class="nav-link nav-item text-start" data-tab="read">正文读取</button>
+          </nav>
+        </div>
+      </div>
+
+      <main class="content flex-grow-1 min-w-0">
+        <div id="health-banner" class="alert d-none mb-3" role="alert"></div>
+
         <section id="tab-overview" class="tab-panel">
-          <div class="page-head"><div><h1>服务概览</h1><p class="muted">AgentSearch 运行状态与接入概况</p></div><button class="btn small" onclick="loadOverview()">刷新</button></div>
-          <div id="overview-cards" class="cards"></div>
-          <div class="two-col">
-            <div class="card"><div class="card-title">健康状态</div><pre id="overview-health" class="code-view">加载中...</pre></div>
-            <div class="card"><div class="card-title">当前代理设置</div><pre id="overview-proxy" class="code-view">加载中...</pre></div>
+          <div class="page-head">
+            <div><h1 class="h4 mb-1">服务概览</h1><p class="text-secondary small mb-0">AgentSearch 运行状态与接入概况</p></div>
+            <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadOverview()">刷新</button>
           </div>
-          <div class="card">
-            <div class="card-title">修改管理员密码</div>
-            <div class="form-row wrap">
-              <input id="current-password" type="password" autocomplete="current-password" placeholder="当前密码">
-              <input id="new-password" type="password" autocomplete="new-password" placeholder="新密码（至少 8 位）">
-              <button class="btn" onclick="changePassword()">修改密码</button>
+          <div id="overview-cards" class="row g-3 mb-3"></div>
+          <div class="row g-3">
+            <div class="col-lg-7">
+              <div class="card h-100">
+                <div class="card-body">
+                  <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h2 class="h6 mb-0">服务健康</h2>
+                    <span id="overview-health-time" class="small text-secondary"></span>
+                  </div>
+                  <div id="overview-health" class="small">加载中...</div>
+                </div>
+              </div>
             </div>
-            <div id="password-status" class="muted small-note"></div>
+            <div class="col-lg-5">
+              <div class="card h-100">
+                <div class="card-body">
+                  <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h2 class="h6 mb-0">当前代理设置</h2>
+                    <a href="#proxy" class="small">去设置</a>
+                  </div>
+                  <div id="overview-proxy" class="small">加载中...</div>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
-        <section id="tab-tokens" class="tab-panel hidden">
-          <div class="page-head"><div><h1>Token 管理</h1><p class="muted">API 接入使用 Bearer Token；完整 Token 只在创建或轮换时显示一次。</p></div></div>
-          <div class="card form-row">
-            <input id="token-name" placeholder="Token 名称，例如：OpenClaw 或 另一个 Agent" maxlength="80">
-            <button class="btn primary" onclick="createToken()">创建 Token</button>
+        <section id="tab-tokens" class="tab-panel d-none">
+          <div class="page-head">
+            <div><h1 class="h4 mb-1">Token 管理</h1><p class="text-secondary small mb-0">API 接入使用 Bearer Token；完整 Token 只在创建或轮换时显示一次。</p></div>
           </div>
-          <div id="new-token-box" class="token-reveal hidden"></div>
-          <div id="token-table-wrap" class="card"></div>
+          <div class="card mb-3">
+            <div class="card-body">
+              <div class="row g-2">
+                <div class="col-12 col-md-8 col-lg-6">
+                  <input id="token-name" class="form-control" placeholder="Token 名称，例如：OpenClaw 或 另一个 Agent" maxlength="80">
+                </div>
+                <div class="col-12 col-md-4 col-lg-3">
+                  <button class="btn btn-primary w-100" type="button" onclick="createToken()">创建 Token</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="new-token-box" class="token-reveal d-none"></div>
+          <div id="token-table-wrap" class="card"><div class="card-body text-secondary small">加载中...</div></div>
         </section>
 
-        <section id="tab-search" class="tab-panel hidden">
-          <div class="page-head"><div><h1>搜索测试</h1><p class="muted">直接调用当前服务执行一次搜索，查看结果与上游元数据。</p></div></div>
-          <div class="card">
-            <div class="form-grid">
-              <label class="wide">查询词<input id="search-q" placeholder="例如：OpenClaw GitHub releases" required></label>
-              <label>数量<input id="search-count" type="number" min="1" max="50" value="5"></label>
-              <label>模式<select id="search-mode"><option value="">默认</option><option>general</option><option>code</option><option>academic</option><option>news</option><option>browser</option><option>private</option><option>reference</option><option>community</option></select></label>
-              <label>引擎（可选）<input id="search-engines" placeholder="bing,brave"></label>
-              <label>限定域名<input id="search-domain" placeholder="github.com"></label>
-              <label>排除域名<input id="search-exclude" placeholder="spam.com,example.net"></label>
-              <label class="check"><input id="search-fetch" type="checkbox"> 同时提取正文</label>
-            </div>
-            <div class="actions"><button class="btn primary" onclick="runSearch()">执行搜索</button><span id="search-status" class="muted"></span></div>
+        <section id="tab-engines" class="tab-panel d-none">
+          <div class="page-head">
+            <div><h1 class="h4 mb-1">搜索引擎</h1><p class="text-secondary small mb-0">控制 AgentSearch 实际使用哪些 SearXNG 引擎；修改立即生效，不重启 SearXNG。</p></div>
+            <button class="btn btn-sm btn-outline-danger" type="button" onclick="resetEngines()">恢复默认</button>
           </div>
-          <div id="search-result"></div>
-        </section>
-
-        <section id="tab-engines" class="tab-panel hidden">
-          <div class="page-head"><div><h1>搜索引擎</h1><p class="muted">控制 AgentSearch 实际使用哪些 SearXNG 引擎；修改立即生效，不重启 SearXNG。</p></div><button class="btn small" onclick="resetEngines()">恢复默认</button></div>
-          <div class="card">
-            <div class="form-row wrap">
-              <input id="engine-filter" placeholder="搜索引擎名称、快捷键或分类">
-              <select id="engine-category"><option value="">全部分类</option></select>
-              <label class="check"><input id="engine-enabled-only" type="checkbox" checked> 只看 SearXNG 已启用</label>
-              <button class="btn small" onclick="loadEngines()">刷新</button>
+          <div class="card mb-3">
+            <div class="card-body">
+              <div class="row g-2 align-items-end">
+                <div class="col-12 col-md-4">
+                  <label class="form-label small" for="engine-filter">搜索</label>
+                  <input id="engine-filter" class="form-control" placeholder="名称、快捷键或分类">
+                </div>
+                <div class="col-6 col-md-3">
+                  <label class="form-label small" for="engine-category">分类</label>
+                  <select id="engine-category" class="form-select"><option value="">全部分类</option></select>
+                </div>
+                <div class="col-6 col-md-3">
+                  <label class="form-label small" for="engine-status">状态</label>
+                  <select id="engine-status" class="form-select">
+                    <option value="enabled">已启用</option>
+                    <option value="agent_disabled">已禁用</option>
+                    <option value="searxng_disabled">原生未启用</option>
+                    <option value="all">全部</option>
+                  </select>
+                </div>
+                <div class="col-12 col-md-2">
+                  <button class="btn btn-outline-secondary w-100" type="button" onclick="loadEngines()">刷新</button>
+                </div>
+              </div>
+              <div id="engine-summary" class="d-flex flex-wrap gap-2 mt-3"></div>
+              <p class="small text-secondary mt-2 mb-0">这是 AgentSearch 层的启用/禁用，不修改 SearXNG 原生 settings.yml；API Key、自定义引擎等原生配置需后续高级配置功能。</p>
             </div>
-            <p class="muted small-note">这是 AgentSearch 层的启用/禁用，不修改 SearXNG 原生 settings.yml；API Key、自定义引擎等原生配置需后续高级配置功能。</p>
-            <div id="engine-summary" class="muted small-note"></div>
-          </div>
-          <div id="engine-table-wrap" class="card">加载中...</div>
-        </section>
-
-        <section id="tab-read" class="tab-panel hidden">
-          <div class="page-head"><div><h1>正文读取测试</h1><p class="muted">验证 AgentSearch 的网页正文提取链路。</p></div></div>
-          <div class="card">
-            <div class="form-grid">
-              <label class="wide">网页 URL<input id="read-url" placeholder="https://example.com/article"></label>
-              <label>最大字符数（可选）<input id="read-max-chars" type="number" min="1" max="500000"></label>
-              <label class="check"><input id="read-skip-cache" type="checkbox"> 跳过缓存</label>
-            </div>
-            <div class="actions"><button class="btn primary" onclick="runRead()">读取正文</button><span id="read-status" class="muted"></span></div>
-          </div>
-          <div id="read-result"></div>
-        </section>
-
-        <section id="tab-proxy" class="tab-panel hidden">
-          <div class="page-head"><div><h1>代理设置</h1><p class="muted">统一控制搜索、正文抓取和浏览器流量；切换下一个连接生效，不重启 SearXNG。</p></div><button class="btn small" onclick="loadProxy()">刷新</button></div>
-          <div class="card">
-            <div class="form-grid">
-              <label class="check wide"><input id="proxy-enabled" type="checkbox"> 总开关：启用代理</label>
-              <label class="check"><input id="proxy-ch-search" type="checkbox"> 搜索（SearXNG）</label>
-              <label class="check"><input id="proxy-ch-api" type="checkbox"> 正文抓取（API）</label>
-              <label class="check"><input id="proxy-ch-browser" type="checkbox"> 浏览器渲染</label>
-              <label class="wide">上游代理地址<input id="proxy-url" placeholder="http://192.168.3.232:7897"></label>
-              <label>用户名（可选）<input id="proxy-username" autocomplete="off"></label>
-              <label>密码（可选，留空保持不变）<input id="proxy-password" type="password" autocomplete="new-password" placeholder="已设置时显示为空"></label>
-              <label class="wide">NO_PROXY<input id="proxy-no-proxy" placeholder="localhost,127.0.0.1,::1"></label>
-            </div>
-            <p class="muted small-note">启用后若上游代理不可达，请求会失败并返回错误，不会静默回退直连。</p>
-            <div class="actions"><button class="btn primary" onclick="saveProxy()">保存配置</button><button class="btn ghost" onclick="clearProxyPassword()">清除已存密码</button><span id="proxy-status" class="muted"></span></div>
           </div>
           <div class="card">
-            <div class="card-title">代理连通性测试</div>
-            <div class="form-row wrap">
-              <select id="proxy-test-channel"><option value="search">search：搜索</option><option value="api">api：正文抓取</option><option value="browser">browser：浏览器</option></select>
-              <input id="proxy-test-url" value="https://www.google.com" placeholder="测试目标 URL">
-              <button class="btn" onclick="testProxy()">测试</button>
+            <div class="card-body p-0">
+              <div id="engine-table-wrap" class="table-responsive engine-table-wrap p-3 text-secondary">加载中...</div>
+              <div id="engine-pagination" class="d-flex flex-wrap justify-content-between align-items-center gap-2 px-3 py-2 border-top"></div>
             </div>
-            <pre id="proxy-test-result" class="code-view">尚未测试</pre>
           </div>
         </section>
 
-        <section id="tab-guide" class="tab-panel hidden">
-          <div class="page-head"><div><h1>API 与 MCP 调用指南</h1><p class="muted">复制下方示例即可接入其他 Agent；示例只包含占位符，不显示真实 Token。</p></div></div>
+        <section id="tab-search" class="tab-panel d-none">
+          <div class="page-head">
+            <div><h1 class="h4 mb-1">搜索测试</h1><p class="text-secondary small mb-0">直接调用当前服务执行一次搜索，查看结果与上游元数据。</p></div>
+          </div>
+          <div class="card mb-3">
+            <div class="card-body">
+              <form id="search-form">
+                <div class="row g-3">
+                  <div class="col-12">
+                    <label class="form-label small" for="search-q">查询词</label>
+                    <input id="search-q" class="form-control" placeholder="例如：OpenClaw GitHub releases" required>
+                  </div>
+                  <div class="col-6 col-md-3">
+                    <label class="form-label small" for="search-count">数量</label>
+                    <input id="search-count" class="form-control" type="number" min="1" max="50" value="5">
+                  </div>
+                  <div class="col-6 col-md-3">
+                    <label class="form-label small" for="search-mode">模式</label>
+                    <select id="search-mode" class="form-select">
+                      <option value="">默认</option>
+                      <option>general</option><option>code</option><option>academic</option><option>news</option>
+                      <option>browser</option><option>private</option><option>reference</option><option>community</option>
+                    </select>
+                  </div>
+                  <div class="col-12 col-md-3">
+                    <label class="form-label small" for="search-engines">引擎（可选）</label>
+                    <input id="search-engines" class="form-control" placeholder="bing,brave">
+                  </div>
+                  <div class="col-12 col-md-3">
+                    <label class="form-label small" for="search-domain">限定域名</label>
+                    <input id="search-domain" class="form-control" placeholder="github.com">
+                  </div>
+                  <div class="col-12 col-md-6">
+                    <label class="form-label small" for="search-exclude">排除域名</label>
+                    <input id="search-exclude" class="form-control" placeholder="spam.com,example.net">
+                  </div>
+                  <div class="col-12 col-md-6 d-flex align-items-end">
+                    <div class="form-check mb-2">
+                      <input id="search-fetch" class="form-check-input" type="checkbox">
+                      <label class="form-check-label small" for="search-fetch">同时提取正文</label>
+                    </div>
+                  </div>
+                </div>
+                <div class="d-flex align-items-center gap-2 mt-3 flex-wrap">
+                  <button id="search-btn" type="submit" class="btn btn-primary">执行搜索</button>
+                  <span id="search-status" class="small text-secondary"></span>
+                </div>
+              </form>
+            </div>
+          </div>
+          <div id="search-result">
+            <div class="card"><div class="card-body text-center text-secondary py-5">输入查询词后点击“执行搜索”，结果会显示在这里。</div></div>
+          </div>
+        </section>
+
+        <section id="tab-read" class="tab-panel d-none">
+          <div class="page-head">
+            <div><h1 class="h4 mb-1">正文读取测试</h1><p class="text-secondary small mb-0">验证 AgentSearch 的网页正文提取链路。</p></div>
+          </div>
+          <div class="card mb-3">
+            <div class="card-body">
+              <form id="read-form">
+                <div class="row g-3">
+                  <div class="col-12">
+                    <label class="form-label small" for="read-url">网页 URL</label>
+                    <input id="read-url" class="form-control" placeholder="https://example.com/article">
+                  </div>
+                  <div class="col-6 col-md-4">
+                    <label class="form-label small" for="read-max-chars">最大字符数（可选）</label>
+                    <input id="read-max-chars" class="form-control" type="number" min="1" max="500000">
+                  </div>
+                  <div class="col-6 col-md-4 d-flex align-items-end">
+                    <div class="form-check mb-2">
+                      <input id="read-skip-cache" class="form-check-input" type="checkbox">
+                      <label class="form-check-label small" for="read-skip-cache">跳过缓存</label>
+                    </div>
+                  </div>
+                </div>
+                <div class="d-flex align-items-center gap-2 mt-3 flex-wrap">
+                  <button id="read-btn" type="submit" class="btn btn-primary">读取正文</button>
+                  <span id="read-status" class="small text-secondary"></span>
+                </div>
+              </form>
+            </div>
+          </div>
+          <div id="read-result">
+            <div class="card"><div class="card-body text-center text-secondary py-5">输入网页地址后点击“读取正文”，提取结果会显示在这里。</div></div>
+          </div>
+        </section>
+
+        <section id="tab-proxy" class="tab-panel d-none">
+          <div class="page-head">
+            <div><h1 class="h4 mb-1">代理设置</h1><p class="text-secondary small mb-0">统一控制搜索、正文抓取和浏览器流量；切换下一个连接生效，不重启 SearXNG。</p></div>
+            <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadProxy()">刷新</button>
+          </div>
+          <div class="card mb-3">
+            <div class="card-body">
+              <div class="form-check form-switch mb-3">
+                <input id="proxy-enabled" class="form-check-input" type="checkbox" role="switch">
+                <label class="form-check-label fw-medium" for="proxy-enabled">总开关：启用代理</label>
+              </div>
+              <div class="row g-2 mb-3">
+                <div class="col-12 col-md-4">
+                  <div class="form-check">
+                    <input id="proxy-ch-search" class="form-check-input" type="checkbox">
+                    <label class="form-check-label small" for="proxy-ch-search">搜索（SearXNG）</label>
+                  </div>
+                </div>
+                <div class="col-12 col-md-4">
+                  <div class="form-check">
+                    <input id="proxy-ch-api" class="form-check-input" type="checkbox">
+                    <label class="form-check-label small" for="proxy-ch-api">正文抓取（API）</label>
+                  </div>
+                </div>
+                <div class="col-12 col-md-4">
+                  <div class="form-check">
+                    <input id="proxy-ch-browser" class="form-check-input" type="checkbox">
+                    <label class="form-check-label small" for="proxy-ch-browser">浏览器渲染</label>
+                  </div>
+                </div>
+              </div>
+              <div class="row g-3">
+                <div class="col-12">
+                  <label class="form-label small" for="proxy-url">上游代理地址</label>
+                  <input id="proxy-url" class="form-control" placeholder="http://192.168.3.232:7897">
+                </div>
+                <div class="col-12 col-md-6">
+                  <label class="form-label small" for="proxy-username">用户名（可选）</label>
+                  <input id="proxy-username" class="form-control" autocomplete="off">
+                </div>
+                <div class="col-12 col-md-6">
+                  <label class="form-label small" for="proxy-password">密码（可选，留空保持不变）</label>
+                  <input id="proxy-password" class="form-control" type="password" autocomplete="new-password" placeholder="未设置">
+                </div>
+                <div class="col-12">
+                  <label class="form-label small" for="proxy-no-proxy">NO_PROXY</label>
+                  <input id="proxy-no-proxy" class="form-control" placeholder="localhost,127.0.0.1,::1">
+                </div>
+              </div>
+              <p class="small text-secondary mt-3 mb-0">启用后若上游代理不可达，请求会失败并返回错误，不会静默回退直连。</p>
+              <div class="d-flex align-items-center gap-2 mt-3 flex-wrap">
+                <button class="btn btn-primary" type="button" onclick="saveProxy()">保存配置</button>
+                <button class="btn btn-outline-secondary" type="button" onclick="clearProxyPassword()">清除已存密码</button>
+                <span id="proxy-status" class="small text-secondary"></span>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-body">
+              <h2 class="h6 mb-3">代理连通性测试</h2>
+              <div class="row g-2">
+                <div class="col-12 col-md-3">
+                  <select id="proxy-test-channel" class="form-select">
+                    <option value="search">search：搜索</option>
+                    <option value="api">api：正文抓取</option>
+                    <option value="browser">browser：浏览器</option>
+                  </select>
+                </div>
+                <div class="col-12 col-md-6">
+                  <input id="proxy-test-url" class="form-control" value="https://www.google.com" placeholder="测试目标 URL">
+                </div>
+                <div class="col-12 col-md-3">
+                  <button id="proxy-test-btn" class="btn btn-outline-primary w-100" type="button" onclick="testProxy()">测试</button>
+                </div>
+              </div>
+              <pre id="proxy-test-result" class="code-view mt-3 mb-0">尚未测试</pre>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-guide" class="tab-panel d-none">
+          <div class="page-head">
+            <div><h1 class="h4 mb-1">API 与 MCP 调用指南</h1><p class="text-secondary small mb-0">复制下方示例即可接入其他 Agent；示例只包含占位符，不显示真实 Token。</p></div>
+          </div>
           <div id="guide-content"></div>
         </section>
       </main>
     </div>
   </div>
+
+  <div id="toast-container" class="toast-container position-fixed bottom-0 end-0 p-3"></div>
+
+  <div class="modal fade" id="password-modal" tabindex="-1" aria-labelledby="password-modal-label" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 class="modal-title h5" id="password-modal-label">修改管理员密码</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+        </div>
+        <div class="modal-body">
+          <label class="form-label small" for="current-password">当前密码</label>
+          <input id="current-password" class="form-control" type="password" autocomplete="current-password">
+          <label class="form-label small mt-3" for="new-password">新密码（至少 8 位）</label>
+          <input id="new-password" class="form-control" type="password" autocomplete="new-password">
+          <div id="password-status" class="small mt-3"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+          <button type="button" class="btn btn-primary" onclick="changePassword()">确认修改</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="confirm-modal" tabindex="-1" aria-labelledby="confirm-title" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 class="modal-title h5" id="confirm-title">请确认</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+        </div>
+        <div class="modal-body small" id="confirm-message"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+          <button type="button" class="btn btn-danger" id="confirm-ok">确认</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="input-modal" tabindex="-1" aria-labelledby="input-modal-title" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 class="modal-title h5" id="input-modal-title">请输入</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+        </div>
+        <div class="modal-body">
+          <input id="input-modal-input" class="form-control" maxlength="120">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+          <button type="button" class="btn btn-primary" id="input-modal-ok">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/web/assets/vendor/bootstrap.bundle.min.js"></script>
   <script src="/web/assets/app.js"></script>
 </body>
 </html>
