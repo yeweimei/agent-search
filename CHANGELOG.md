@@ -17,6 +17,12 @@ release. Use semantic version tags such as `v2.0.1`.
 - Rebuilt the admin UI on a locally vendored Bootstrap 5.3 bundle (no CDN, no
   build step) with a mobile offcanvas sidebar, responsive tables, toast/modal
   feedback, hash routing, a global health banner and paginated engine lists.
+- Added a remote MCP endpoint at `/mcp` (stateless Streamable HTTP, mounted in
+  the API process, same Bearer-token store and rate limits as the HTTP API).
+  It exposes the same 16 tools as the stdio `agent-search-mcp` package and
+  forwards tool calls with the caller's own token, so remote MCP clients no
+  longer need a local Python package. The panel's Guide tab now documents both
+  remote HTTP and local stdio setups.
 - Consolidated the direct-stack topology to six containers: the API publishes
   `3939` directly (removed the socat forwarder), and the validating fetch proxy
   is merged into the egress proxy container.

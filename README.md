@@ -208,6 +208,7 @@ The bundled extraction paths validate destinations and redirects, bound fetched 
 | `/engines` | GET | List available search engines and their status |
 | `/providers/health` | GET | Summarize provider health from recorded live attempts |
 | `/providers/stats` | GET | Rolling provider/SearXNG attempt telemetry |
+| `/mcp` | POST/GET/DELETE | Remote MCP server (stateless Streamable HTTP, same tool catalog as the stdio package; Bearer token required) |
 
 ### Admin panel
 
@@ -229,7 +230,8 @@ with an HttpOnly session cookie; API clients continue to use Bearer tokens.
 - The Search Engines tab (`/web/api/engines`) manages which SearXNG engines
   AgentSearch uses. Toggling is immediate and does not restart SearXNG; it
   does not rewrite SearXNG's native `settings.yml` engine definitions.
-- The panel's Guide tab contains API, MCP, and OpenClaw examples.
+- The panel's Guide tab contains API, remote MCP (`/mcp`, Streamable HTTP),
+  local stdio MCP, and OpenClaw examples.
 - The SearXNG tab (`/web#searxng`) edits the native `searxng/settings.yml`
   through the internal `searxng-ctl` sidecar: global settings, per-engine
   native enable/disable, weight and timeout, a raw YAML editor, backups, and
@@ -455,7 +457,40 @@ def web_search(query: str) -> str:
     )
 ```
 
-### MCP server (Claude Desktop, Cursor, Windsurf)
+### MCP server — remote HTTP (recommended)
+
+Every AgentSearch instance hosts a stateless Streamable-HTTP MCP endpoint at
+`/mcp` with the same tool catalog as the stdio package. Clients only need the
+URL and a Bearer token — no local Python package is required:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "agent-search": {
+        "url": "https://<your-domain>/mcp",
+        "transport": "streamable-http",
+        "headers": { "Authorization": "Bearer <TOKEN>" }
+      }
+    }
+  }
+}
+```
+
+The endpoint uses the same token store as the HTTP API (disable/rotate a token
+and MCP access follows immediately), the same rate limits, and forwards each
+tool call to the local API with the caller's own token. It is stateless: no
+MCP session state is stored in the API process, and both `/mcp` and `/mcp/`
+answer directly (no 307 redirect). OpenClaw CLI:
+
+```bash
+openclaw mcp add agent-search \
+  --url https://<your-domain>/mcp \
+  --transport streamable-http \
+  --header 'Authorization=Bearer <TOKEN>'
+```
+
+### MCP server — local stdio (Claude Desktop, Cursor, Windsurf)
 
 ```bash
 python3 -m venv .venv-mcp
@@ -591,6 +626,7 @@ Environment variables (set in `docker-compose.yml` or `.env`):
 | `DOCKER_GROUP_GID` | `994` | Host group GID of `/var/run/docker.sock`, granted to `searxng-ctl` (restart-only) |
 | `SEARXNG_BACKUP_GID` | `1001` | Group GID that can write `./searxng-backups` |
 | `SEARXNG_HEALTH_TIMEOUT` | `45` | Seconds `searxng-ctl` waits for `/healthz` + `/config` after restarting SearXNG |
+| `MCP_LOCAL_API_URL` | `http://127.0.0.1:3939` | Loopback API URL used by the hosted `/mcp` endpoint for tool calls (override only in tests) |
 
 ## Limitations and security notes
 

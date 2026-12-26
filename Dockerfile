@@ -1,5 +1,7 @@
 ARG PYTHON_BASE_IMAGE=python@sha256:9e01bf1ae5db7649a236da7be1e94ffbbbdd7a93f867dd0d8d5720d9e1f89fab
 FROM ${PYTHON_BASE_IMAGE}
+# Optional PyPI mirror for pip at build time (e.g. https://pypi.tuna.tsinghua.edu.cn/simple).
+ARG PIP_INDEX_URL
 
 RUN python -m pip install --no-cache-dir --upgrade pip==26.3
 
@@ -14,6 +16,9 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app/ ./app/
+
+# MCP tool catalog shared with the stdio package (hosted at /mcp).
+COPY mcp-server/agent_search_mcp/ ./agent_search_mcp/
 
 # Copy adapters and create data directory
 COPY adapters/ ./adapters/

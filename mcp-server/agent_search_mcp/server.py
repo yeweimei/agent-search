@@ -6,7 +6,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 import httpx
@@ -66,10 +66,17 @@ def make_server(
     token: str | None = None,
     *,
     allow_insecure_http: bool = False,
+    token_provider: Callable[[], str | None] | None = None,
 ) -> Server:
+    """Build the AgentSearch MCP server.
+
+    ``token_provider`` is optional and used by the hosted HTTP endpoint: when
+    given, its return value overrides the static bearer token for each tool
+    call (the remote endpoint forwards the caller's own token).
+    """
     base_url = validate_transport(base_url, token, allow_insecure_http=allow_insecure_http)
     timeout = httpx.Timeout(120, connect=10)
-    headers = {"Authorization": f"Bearer {token}"} if token else None
+    static_headers = {"Authorization": f"Bearer {token}"} if token else None
 
     def _add_optional(params: dict, arguments: dict, *names: str) -> dict:
         for name in names:
@@ -273,6 +280,14 @@ def make_server(
             )
 
         try:
+            headers = static_headers
+            if token_provider is not None:
+                try:
+                    dynamic_token = token_provider()
+                except Exception:
+                    dynamic_token = None
+                if dynamic_token:
+                    headers = {"Authorization": f"Bearer {dynamic_token}"}
             async with httpx.AsyncClient(base_url=base_url, timeout=timeout, headers=headers) as client:
                 if name == "health":
                     r = await client.get("/health")

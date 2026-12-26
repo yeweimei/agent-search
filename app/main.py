@@ -42,9 +42,11 @@ from fastapi import FastAPI, Query, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Route
 
 from app.admin.routes import router as admin_router
 from app.admin.store import get_store
+from app.mcp_http import mcp_http_app
 from app.cache import Cache
 from app.content_cache import ContentCache
 from app.dedup import deduplicate_with_scoring
@@ -175,11 +177,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     maintenance_task = asyncio.create_task(_maintenance_loop())
 
-    yield
-
-    maintenance_task.cancel()
-    if created_http_client and hasattr(http_client, "aclose"):
-        await http_client.aclose()
+    mcp_manager = mcp_http_app.start()
+    try:
+        async with mcp_manager.run():
+            yield
+    finally:
+        mcp_http_app.stop()
+        maintenance_task.cancel()
+        if created_http_client and hasattr(http_client, "aclose"):
+            await http_client.aclose()
 
 
 app = FastAPI(
@@ -2100,6 +2106,17 @@ async def engines() -> list[EngineInfo]:
 # ---------------------------------------------------------------------------
 
 app.include_router(admin_router)
+# Remote MCP (Streamable HTTP, stateless) for clients that cannot run the
+# stdio agent-search-mcp bridge locally. Protected by the Bearer auth above.
+# Exact routes for both "/mcp" and "/mcp/" avoid Starlette's 307 slash redirect.
+app.router.routes.append(Route(
+    "/mcp", endpoint=mcp_http_app, methods=["GET", "POST", "DELETE", "OPTIONS"],
+    name="mcp-http", include_in_schema=False,
+))
+app.router.routes.append(Route(
+    "/mcp/", endpoint=mcp_http_app, methods=["GET", "POST", "DELETE", "OPTIONS"],
+    name="mcp-http-slash", include_in_schema=False,
+))
 
 _WEB_DIR = Path(__file__).parent / "web"
 

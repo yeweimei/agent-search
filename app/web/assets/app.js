@@ -778,6 +778,19 @@
     const insecureFlag = window.location.protocol === 'http:' ? ',\n        "--allow-insecure-http"' : '';
     const curl = `curl -sS '${origin}/search?q=OpenClaw&count=5' \\\n  -H 'Authorization: Bearer <TOKEN>'`;
     const read = `curl -sS '${origin}/read?url=https%3A%2F%2Fexample.com' \\\n  -H 'Authorization: Bearer <TOKEN>'`;
+    const mcpHttp = `{
+  "mcp": {
+    "servers": {
+      "agent-search": {
+        "url": "${origin}/mcp",
+        "transport": "streamable-http",
+        "headers": {
+          "Authorization": "Bearer <TOKEN>"
+        }
+      }
+    }
+  }
+}`;
     const mcp = `{
   "mcpServers": {
     "agent-search": {
@@ -800,11 +813,13 @@
         <div class="copy-wrap"><button class="btn btn-sm btn-outline-light copy-btn" type="button" onclick="copyElement('guide-code-1')">复制</button><pre class="code-block" id="guide-code-1">${esc(curl)}</pre></div></div></div>
       <div class="card guide-section"><div class="card-body"><h2>2. 读取正文</h2><p>抓取网页正文时会依次尝试多种提取策略。</p>
         <div class="copy-wrap"><button class="btn btn-sm btn-outline-light copy-btn" type="button" onclick="copyElement('guide-code-2')">复制</button><pre class="code-block" id="guide-code-2">${esc(read)}</pre></div></div></div>
-      <div class="card guide-section"><div class="card-body"><h2>3. MCP 接入（任意 MCP 客户端）</h2><p>Token 建议通过环境变量传入，不要写进命令行参数；如果服务地址是 HTTPS，去掉 <span class="mono">--allow-insecure-http</span>。</p>
-        <div class="copy-wrap"><button class="btn btn-sm btn-outline-light copy-btn" type="button" onclick="copyElement('guide-code-3')">复制</button><pre class="code-block" id="guide-code-3">${esc(mcp)}</pre></div></div></div>
-      <div class="card guide-section"><div class="card-body"><h2>4. OpenClaw 注册示例</h2><p>当前实例已注册为 <span class="mono">agent-search</span>；在另一台机器上使用时请替换 MCP 可执行文件路径。</p>
-        <div class="copy-wrap"><button class="btn btn-sm btn-outline-light copy-btn" type="button" onclick="copyElement('guide-code-4')">复制</button><pre class="code-block" id="guide-code-4">${esc(openclaw)}</pre></div></div></div>
-      <div class="card guide-section"><div class="card-body"><h2>5. 可用 MCP 工具</h2><p>接入后可用的主要工具：</p><pre class="code-view">search / search_strategy / search_extract / deep_search / policy_search / source_search / read_url / browser_fetch / read_batch / news / search_jobs / health / engines / providers_health / providers_stats</pre></div></div>`;
+      <div class="card guide-section"><div class="card-body"><h2>3. MCP 接入 — 远程 HTTP（推荐）</h2><p>不需要在本地安装任何包：地址 <span class="mono">${esc(origin)}/mcp</span>，传输 <span class="mono">streamable-http</span>，请求头 <span class="mono">Authorization: Bearer &lt;TOKEN&gt;</span>。与 API 共用同一套 Token，启用/禁用/轮换 Token 立即生效。下面是 OpenClaw 的配置片段（其他支持 Streamable HTTP 的客户端填 URL + Header 即可）。</p>
+        <div class="copy-wrap"><button class="btn btn-sm btn-outline-light copy-btn" type="button" onclick="copyElement('guide-code-3')">复制</button><pre class="code-block" id="guide-code-3">${esc(mcpHttp)}</pre></div></div></div>
+      <div class="card guide-section"><div class="card-body"><h2>4. MCP 接入 — 本地 stdio（可选）</h2><p>仅用于不支持远程 HTTP MCP 的旧客户端：需要在本机安装 <span class="mono">agent-search-mcp</span>（<span class="mono">pip install "git+https://github.com/yeweimei/agent-search.git#subdirectory=mcp-server"</span>）。Token 建议通过环境变量传入，不要写进命令行参数；如果服务地址是 HTTPS，去掉 <span class="mono">--allow-insecure-http</span>。</p>
+        <div class="copy-wrap"><button class="btn btn-sm btn-outline-light copy-btn" type="button" onclick="copyElement('guide-code-4')">复制</button><pre class="code-block" id="guide-code-4">${esc(mcp)}</pre></div></div></div>
+      <div class="card guide-section"><div class="card-body"><h2>5. OpenClaw 注册示例（stdio 版）</h2><p>当前实例已注册为 <span class="mono">agent-search</span>；在另一台机器上使用时请替换 MCP 可执行文件路径。</p>
+        <div class="copy-wrap"><button class="btn btn-sm btn-outline-light copy-btn" type="button" onclick="copyElement('guide-code-5')">复制</button><pre class="code-block" id="guide-code-5">${esc(openclaw)}</pre></div></div></div>
+      <div class="card guide-section"><div class="card-body"><h2>6. 可用 MCP 工具</h2><p>接入后可用的主要工具：</p><pre class="code-view">search / search_strategy / search_extract / deep_search / policy_search / source_search / source_institutions / read_url / browser_fetch / read_batch / news / search_jobs / health / engines / providers_health / providers_stats</pre></div></div>`;
   }
 
   async function copyElement(id) {

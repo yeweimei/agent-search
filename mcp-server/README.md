@@ -8,6 +8,12 @@
 
 MCP tool server that gives AI agents access to the engines enabled in your connected SearXNG-backed AgentSearch instance. Self-hosted. No third-party search API keys required; optional local bearer auth is supported.
 
+> **Remote HTTP MCP**: the AgentSearch API also hosts the same tool catalog at
+> `https://<your-agentsearch-host>/mcp` (stateless Streamable HTTP) with one
+> shared `Authorization: Bearer <token>` header — no local package needed. Use
+> this stdio package for clients that cannot speak remote HTTP MCP. See the
+> main README ("MCP server — remote HTTP") for the client config.
+
 Built on [AgentSearch](https://github.com/brcrusoe72/agent-search), which wraps SearXNG with multi-engine fusion, kill-chain content extraction, browser-rendered extraction, news aggregation, and job search.
 
 ## Why AgentSearch?

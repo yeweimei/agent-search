@@ -163,6 +163,8 @@ Paths:
 
 - `/web` — admin username/password login and panel
 - `/search`, `/read`, `/search/*` — API endpoints requiring a Bearer token
+- `/mcp` — remote MCP server (Streamable HTTP, stateless); requires the same
+  Bearer token as the API
 - `/health`, `/live`, `/ready` — unauthenticated health probes
 
 If the reverse proxy terminates HTTPS, preserve `X-Forwarded-Proto: https` so
@@ -286,6 +288,57 @@ Open `/web` → 代理设置:
 The configuration is stored in the shared `agent-search-data` volume and read
 by `egress-proxy` on each new connection. Changes do not require restarting the
 stack. The control port is internal to the service network and is not published.
+
+## 9. Remote MCP (Streamable HTTP)
+
+The API also hosts a remote MCP server at `/mcp` (mounted in the API process,
+so no additional container is needed). Remote clients only need the URL and an
+AgentSearch Bearer token:
+
+- URL: `https://<your-domain>/mcp` (both `/mcp` and `/mcp/` work, no redirect)
+- Transport: `streamable-http`
+- Header: `Authorization: Bearer <api-token>`
+
+OpenClaw example:
+
+```json5
+{
+  mcp: {
+    servers: {
+      "agent-search": {
+        url: "https://<your-domain>/mcp",
+        transport: "streamable-http",
+        headers: { Authorization: "Bearer <api-token>" }
+      }
+    }
+  }
+}
+```
+
+or on the CLI:
+
+```bash
+openclaw mcp add agent-search \
+  --url https://<your-domain>/mcp \
+  --transport streamable-http \
+  --header 'Authorization=Bearer <api-token>'
+```
+
+Behavior and limits:
+
+- The same token store protects `/mcp`: disabling, rotating or revoking a token
+  applies to MCP immediately. Tool calls are forwarded to the local API with
+  the caller's own token, so existing token limits and API behavior apply.
+- The endpoint is stateless (no MCP sessions are kept in the API process) and
+  exposes the same 16 tools as the stdio package (`search`, `read_url`,
+  `browser_fetch`, `news`, `engines`, …).
+- Requests count toward the API rate limits (`RATE_LIMIT` per IP and
+  `GLOBAL_RATE_LIMIT`); the forwarded loopback API call counts as well.
+- A reverse proxy in front of `:3939` must forward `/mcp` and the
+  `Authorization` header (and must not buffer the `text/event-stream`
+  responses). No extra path rewrite is needed.
+- The stdio package (`agent-search-mcp`) remains available for clients that do
+  not support remote HTTP MCP.
 
 ## Security checklist
 
