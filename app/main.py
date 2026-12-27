@@ -805,7 +805,31 @@ async def _resolve_engine_selection(
     )
 
 
-async def _default_search_engine_selection(query: str | None = None) -> EngineSelection | None:
+_EN_TECH_QUERY_RE = re.compile(
+    r"\b(python|javascript|typescript|node\.?js|react|vue|angular|java|kotlin|swift|"
+    r"golang|rust|c\+\+|c#|php|ruby|perl|sql|nosql|postgres(?:ql)?|mysql|sqlite|redis|"
+    r"mongodb|bash|shell|zsh|linux|ubuntu|debian|docker|kubernetes|k8s|nginx|git|"
+    r"github|gitlab|api|sdk|cli|json|yaml|xml|http|https|rest|graphql|websocket|"
+    r"regex|asyncio|pytest|pip|npm|yarn|pnpm|cargo|maven|gradle|package|library|"
+    r"framework|tutorial|install|installation|configure|configuration|debug|traceback|"
+    r"exception|stack ?trace|compile|compiler|bug|error|function|class|module|async|"
+    r"await|threading|multiprocessing|encoding|decode|encode)\b",
+    re.I,
+)
+_EN_ACADEMIC_QUERY_RE = re.compile(
+    r"\b(arxiv|preprint|paper|papers|journal|research|survey|study|dataset|benchmark|"
+    r"citation|cite|doi|thesis|dissertation|literature review|meta-analysis|algorithm|"
+    r"theorem|proof|experiment)\b",
+    re.I,
+)
+# Vertical SearXNG engines appended to non-CJK default pools when query intent matches.
+_EN_TECH_VERTICAL_ENGINES = ("stackoverflow",)
+_EN_ACADEMIC_VERTICAL_ENGINES = ("arxiv",)
+
+
+async def _default_search_engine_selection(
+    query: str | None = None, *, domain: str | None = None
+) -> EngineSelection | None:
     """Apply AgentSearch engine disables and query language to default search.
 
     When no overrides exist we keep the original behavior of letting SearXNG
@@ -813,6 +837,9 @@ async def _default_search_engine_selection(query: str | None = None) -> EngineSe
     explicit filtered list so disabled engines are not queried. For CJK queries,
     Baidu direct leads with Bing as fallback (Yandex and generic Sogou/Baidu
     native adapters produce poor/noisy Chinese results on direct connections).
+    For non-CJK queries, enabled general engines (e.g. Bing + Naver) are used,
+    and tech/academic queries get a matching vertical engine (Stack Overflow /
+    arXiv) unless a domain filter is active.
     """
     if not _disabled_engine_keys():
         return None
@@ -859,6 +886,18 @@ async def _default_search_engine_selection(query: str | None = None) -> EngineSe
             if {"general", "web"}.intersection(descriptor.categories)
         ]
         selected = preferred or list(pool.values())
+        if query and not domain:
+            vertical_names: list[str] = []
+            if _EN_TECH_QUERY_RE.search(query):
+                vertical_names.extend(_EN_TECH_VERTICAL_ENGINES)
+            if _EN_ACADEMIC_QUERY_RE.search(query):
+                vertical_names.extend(_EN_ACADEMIC_VERTICAL_ENGINES)
+            have = {descriptor.name for descriptor in selected}
+            for name in vertical_names:
+                descriptor = pool.get(name)
+                if descriptor is not None and descriptor.name not in have:
+                    selected.append(descriptor)
+                    have.add(descriptor.name)
 
     return EngineSelection(
         value=",".join(descriptor.name for descriptor in selected),
@@ -1290,7 +1329,7 @@ async def _search_strategy_impl(
         if normalized_mode == "general" and engine_selection is not None:
             # Merge remaining enabled general engines (e.g. yandex) into the first
             # pack so disabled duckduckgo/brave do not force a narrow fallback chain.
-            default_general = await _default_search_engine_selection(query=q)
+            default_general = await _default_search_engine_selection(query=q, domain=domain)
             if default_general is not None:
                 merged_names = list(dict.fromkeys(
                     engine_selection.value.split(",") + [d.name for d in default_general.engines]
@@ -1511,7 +1550,7 @@ async def search(
 
     engine_selection = await _resolve_engine_selection(engines)
     if not engines and engine_selection is None:
-        engine_selection = await _default_search_engine_selection(query=q)
+        engine_selection = await _default_search_engine_selection(query=q, domain=domain)
     resolved_engines = engine_selection.value if engine_selection else ""
     cache_domain = domain or ""
     cache_exclude_domains = exclude_domains or ""

@@ -8,6 +8,39 @@ from app.main import EngineDescriptor
 
 
 @pytest.mark.asyncio
+async def test_english_default_pool_verticals_by_intent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main, "_disabled_engine_keys", lambda: {"sogou"})
+
+    async def fake_catalog():
+        return {
+            "bing": EngineDescriptor(name="bing", shortcut="b", categories=["general", "web"]),
+            "naver": EngineDescriptor(name="naver", shortcut="nvr", categories=["general", "web"]),
+            "stackoverflow": EngineDescriptor(name="stackoverflow", shortcut="so", categories=["it", "q&a"]),
+            "arxiv": EngineDescriptor(name="arxiv", shortcut="ax", categories=["science"]),
+            "yandex": EngineDescriptor(name="yandex", shortcut="yd", categories=["general"]),
+        }
+
+    monkeypatch.setattr(main, "_enabled_engine_catalog", fake_catalog)
+
+    general = await main._default_search_engine_selection(query="OpenAI latest model release")
+    assert general is not None
+    assert general.value.split(",") == ["bing", "naver"]
+
+    tech = await main._default_search_engine_selection(query="Python asyncio tutorial")
+    assert tech is not None
+    assert tech.value.split(",") == ["bing", "naver", "stackoverflow"]
+
+    academic = await main._default_search_engine_selection(query="retrieval augmented generation paper")
+    assert academic is not None
+    assert academic.value.split(",") == ["bing", "naver", "arxiv"]
+
+    # Domain-filtered queries must not pull in vertical engines (site: support).
+    scoped = await main._default_search_engine_selection(query="Python asyncio tutorial", domain="docs.python.org")
+    assert scoped is not None
+    assert scoped.value.split(",") == ["bing", "naver"]
+
+
+@pytest.mark.asyncio
 async def test_language_aware_default_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(main, "_disabled_engine_keys", lambda: {"sogou"})
 
