@@ -5,6 +5,15 @@ release. Use semantic version tags such as `v2.0.1`.
 
 ## Unreleased
 
+- Bundled `crawl4ai` as a prebuilt service inside the main `docker-compose.yml`
+  stack (single Compose project, seven containers). Uses `pull_policy:
+  if_not_present`, joins the non-internal `agent-search` bridge (internal URL
+  `http://crawl4ai:11235`, added to API `NO_PROXY`), binds loopback `11235` by
+  default, mounts `./crawl4ai-data` and `./crawl4ai-outputs` with UID/GID
+  `999:999`, requires `CRAWL4AI_API_TOKEN`, and has an independent optional
+  `CRAWL4AI_UPSTREAM_PROXY` variable. Updated `.env.example` and sanitized
+  `docs/deploy-example.md` accordingly.
+
 - Improved default-search relevance in direct/no-proxy mode: CJK queries now use
   a language-aware default pool (`baidu-direct` leading with `bing` fallback,
   excluding noisy `yandex` on Chinese), while non-CJK queries keep enabled

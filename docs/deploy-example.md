@@ -89,6 +89,11 @@ EGRESS_BOOTSTRAP_PROXY_PASSWORD=
 # Generate with: openssl rand -hex 32
 SEARXNG_CONTROL_TOKEN='<random-64-hex>'
 
+# Bundled Crawl4AI service (port 11235). Generate with: openssl rand -hex 32
+CRAWL4AI_API_TOKEN='<random-64-hex-crawl4ai>'
+# Optional proxy used ONLY by Crawl4AI itself. Leave empty for direct egress.
+CRAWL4AI_UPSTREAM_PROXY=
+
 # Optional ownership/docker-group defaults for the searxng-ctl sidecar:
 # SEARXNG_CTL_UID, SEARXNG_CTL_GID (owner of searxng/settings.yml) and
 # DOCKER_GROUP_GID (host group that owns /var/run/docker.sock).
@@ -115,7 +120,17 @@ docker compose --project-name agentsearch up -d --build
 docker compose --project-name agentsearch ps
 ```
 
-The direct stack runs these services:
+Before starting (or after adding `crawl4ai` to an existing stack), prepare the
+Crawl4AI bind directories and give them ownership of the container's `appuser`
+(UID/GID `999:999`):
+
+```bash
+mkdir -p crawl4ai-data crawl4ai-outputs
+sudo chown -R 999:999 crawl4ai-data crawl4ai-outputs
+chmod 600 .env
+```
+
+The direct stack runs these seven services:
 
 - `api` — FastAPI application and admin panel backend; publishes port `3939` directly (no TCP-forwarder sidecar)
 - `searxng` — search backend
@@ -131,6 +146,12 @@ The direct stack runs these services:
 - `egress-proxy` — combined URL-validating fetch proxy (8888 API / 8887 browser) and dynamic egress switch (8889/8890/8891 + 8892 control)
 - `browser` — browser extraction service
 - `dns` — CoreDNS for the isolated service networks
+- `crawl4ai` — bundled Crawl4AI web crawler (`unclecode/crawl4ai:latest`, prebuilt image,
+  `pull_policy: if_not_present` — not built on the NAS). Runs on the `agent-search`
+  bridge so API/workers can reach it internally at `http://crawl4ai:11235`. Its
+  container port `11235` is bound to `127.0.0.1:11235` by default on the public
+  template and can be published to LAN when needed (see below). Mounts
+  `./crawl4ai-data` and `./crawl4ai-outputs`.
 
 If you publish the front port to all interfaces, change the `api` service
 `ports` entry; make sure the host firewall and reverse proxy are the intended
@@ -148,6 +169,17 @@ Binding only a private LAN address is also supported:
 ```yaml
 ports:
   - "<nas-lan-ip>:3939:3939"
+```
+
+Similarly, to let other machines on your LAN call Crawl4AI directly on `11235`,
+change `crawl4ai`'s `ports` entry (keep `CRAWL4AI_API_TOKEN` set and restrict host
+firewall access to trusted LAN clients):
+
+```yaml
+services:
+  crawl4ai:
+    ports:
+      - "0.0.0.0:11235:11235"
 ```
 
 ## 4. Reverse proxy and access
@@ -339,6 +371,56 @@ Behavior and limits:
   responses). No extra path rewrite is needed.
 - The stdio package (`agent-search-mcp`) remains available for clients that do
   not support remote HTTP MCP.
+
+## 10. Bundled Crawl4AI service
+
+`crawl4ai` runs in the same Compose project (`agentsearch`) and container stack
+as the search service, so one `docker compose` command manages all seven
+containers:
+
+```bash
+docker compose --project-name agentsearch up -d
+docker compose --project-name agentsearch ps
+```
+
+Key behavior and settings:
+
+- **Prebuilt image only**: `image: ${CRAWL4AI_IMAGE:-unclecode/crawl4ai:latest}`
+  with `pull_policy: if_not_present` (override `CRAWL4AI_IMAGE` with a pinned tag
+  or digest for reproducible upgrades). It is never built from source on the NAS.
+- **Networking**: joins the non-internal `agent-search` bridge (it needs external
+  DNS and outbound HTTP to fetch pages). Containers on that network reach it at
+  `http://crawl4ai:11235`. The API `NO_PROXY` includes `crawl4ai` so internal
+  calls are not routed through `egress-proxy`.
+- **Clean DNS**: uses `223.5.5.5` and `119.29.29.29` inside the container because
+  Crawl4AI resolves and pins destination IPs for SSRF protection — poisoned
+  resolver answers would break page fetches. Keep clean resolvers here.
+- **Authentication**: Crawl4AI 0.9+ requires `Authorization: Bearer <token>` on
+  endpoints like `/crawl`. Generate `CRAWL4AI_API_TOKEN` with `openssl rand -hex
+  32` in `.env` (mode `600`); `/health` stays unauthenticated for healthchecks.
+- **Independent upstream proxy**: `CRAWL4AI_UPSTREAM_PROXY` configures an HTTP
+  proxy used **only by Crawl4AI itself**. It is separate from the admin panel's
+  egress proxy switch (which governs `search`, `api`, and `browser` channels of
+  `egress-proxy`). Leave it empty for direct egress.
+- **Storage & resources**: data persists in `./crawl4ai-data` (container
+  `/home/appuser/.crawl4ai`) and `./crawl4ai-outputs` (`/var/lib/crawl4ai/outputs`),
+  owned by UID/GID `999:999`. Runs non-root (`appuser`), read-only rootfs, `cap_drop:
+  ALL`, bounded to 2G RAM and 512 PIDs by default. Moving Crawl4AI into this stack
+  from a standalone directory: keep the same host bind paths (or move the two
+  directories and update `volumes`) so cached sessions and outputs are preserved.
+
+Example calls (replace `<host>` and token with your values):
+
+```bash
+# Health (no token needed)
+curl -sS http://<host>:11235/health
+
+# Authenticated crawl
+curl -sS -X POST http://<host>:11235/crawl \
+  -H "Authorization: Bearer $CRAWL4AI_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"urls": ["https://example.com"]}'
+```
 
 ## Security checklist
 

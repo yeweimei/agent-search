@@ -261,11 +261,12 @@ request fails instead of silently falling back to direct egress.
 
 See [docs/deploy-example.md](docs/deploy-example.md) for a sanitized end-to-end
 deployment example covering admin hash setup, multi-token migration, reverse
-proxy paths, MCP configuration, and the dynamic egress switch.
+proxy paths, MCP configuration, the dynamic egress switch, and the bundled
+Crawl4AI service.
 
 ### Deployment topology (direct stack)
 
-The default Compose stack runs six containers:
+The default Compose stack runs seven containers:
 
 | Service | Role |
 |---|---|
@@ -275,6 +276,7 @@ The default Compose stack runs six containers:
 | `browser` | Chromium rendering/extraction; isolated on the internal `fetch-internal` network (seccomp, only `SYS_CHROOT`, no direct egress) |
 | `dns` | CoreDNS resolver for the isolated workers; pins internal service names |
 | `searxng-ctl` | Owns SearXNG native `settings.yml` for the `/web#searxng` tab: validate, backup, atomic write, restart only the SearXNG container, health-check, auto-rollback. Internal network only, shared-token auth (`X-Control-Token`); the only container that receives `/var/run/docker.sock` (to restart the allow-listed SearXNG container) |
+| `crawl4ai` | Bundled prebuilt Crawl4AI crawler (`unclecode/crawl4ai:latest`, `pull_policy: if_not_present`, never built locally). Joins the non-internal `agent-search` bridge (reachable from the API at `http://crawl4ai:11235`), publishes `11235` on loopback by default, requires `CRAWL4AI_API_TOKEN` on crawl endpoints, and persists cache/outputs in `./crawl4ai-data` and `./crawl4ai-outputs`. Its own optional `CRAWL4AI_UPSTREAM_PROXY` is independent of the admin panel egress switch |
 
 Design notes:
 
