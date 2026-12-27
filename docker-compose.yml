@@ -109,6 +109,7 @@ services:
       - EGRESS_SEARCH_PORT=8889
       - EGRESS_API_PORT=8890
       - EGRESS_BROWSER_PORT=8891
+      - EGRESS_CRAWL_PORT=8893
       - EGRESS_CONTROL_PORT=8892
       - EGRESS_MAX_CONCURRENT=128
       - FETCH_PROXY_MAX_CONCURRENT=64
@@ -204,6 +205,8 @@ services:
       - HTTP_PROXY=http://egress-proxy:8888
       - HTTPS_PROXY=http://egress-proxy:8888
       - NO_PROXY=searxng,searxng-ctl,egress-proxy,browser,crawl4ai,localhost,127.0.0.1
+      - CRAWL4AI_BASE_URL=http://172.30.0.45:11235
+      - CRAWL4AI_API_TOKEN=${CRAWL4AI_API_TOKEN:-}
       - NETWORK_ROUTE=direct
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
@@ -231,6 +234,7 @@ services:
     volumes:
       - agent-search-data:/app/data
       - ./adapters:/app/adapters:ro
+      - ./crawl4ai-config:/config-c4:rw
     networks:
       agent-search:
         ipv4_address: 172.30.0.25
@@ -271,11 +275,13 @@ services:
         ipv4_address: 172.30.0.45
     environment:
       CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-local-dev-crawl4ai-token}
-      CRAWL4AI_UPSTREAM_PROXY: ${CRAWL4AI_UPSTREAM_PROXY:-}
+      # Default points at the unified egress crawl channel (panel switch applies live).
+      CRAWL4AI_UPSTREAM_PROXY: ${CRAWL4AI_UPSTREAM_PROXY:-http://172.30.0.40:8893}
       TZ: ${TZ:-UTC}
     volumes:
       - ./crawl4ai-data:/home/appuser/.crawl4ai
       - ./crawl4ai-outputs:/var/lib/crawl4ai/outputs
+      - ./crawl4ai-config/config.yml:/app/config.yml:rw
     shm_size: "512mb"
     user: "appuser"
     read_only: true

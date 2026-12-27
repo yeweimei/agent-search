@@ -5,6 +5,22 @@ release. Use semantic version tags such as `v2.0.1`.
 
 ## Unreleased
 
+- Added a `/web#crawl4ai` admin panel tab integrating Crawl4AI's built-in
+  Playground and Monitor dashboards under same-origin session-authenticated
+  routes with server-side `CRAWL4AI_API_TOKEN` injection and CSRF protection
+  (no token required in the embedded UI, `X-Frame-Options` allowed same-origin; both HTTP streams and the Monitor `/monitor/ws` WebSocket live feed are bridged with `proxy=None` so internal WS bypasses proxy env vars).
+- Added a graphical configuration form for whitelisted Crawl4AI `config.yml`
+  settings (limits, rate limiting, Redis task TTL, LLM provider, crawler
+  behavior/delays/timeouts/pool/browser flags, webhook retries, log level) that
+  updates the shared config file in place and supports last-backup and initial
+  restore. Security/auth/server keys are protected.
+- Merged Crawl4AI proxy control into the unified egress proxy settings via a
+  fourth `crawl` channel on port `8893`: Crawl4AI's default
+  `CRAWL4AI_UPSTREAM_PROXY` points at `http://172.30.0.40:8893`, so the panel's
+  master switch, upstream URL, and per-channel toggles govern both SearXNG and
+  Crawl4AI on the next connection without restarts. Added `PyYAML` to explicit
+  requirements.
+
 - Bundled `crawl4ai` as a prebuilt service inside the main `docker-compose.yml`
   stack (single Compose project, seven containers). Uses `pull_policy:
   if_not_present`, joins the non-internal `agent-search` bridge (internal URL

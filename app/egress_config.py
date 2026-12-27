@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-CHANNELS = ("search", "api", "browser")
+CHANNELS = ("search", "api", "browser", "crawl")
 
 DEFAULT_CONFIG: dict = {
     "enabled": False,
@@ -24,7 +24,7 @@ DEFAULT_CONFIG: dict = {
     "username": "",
     "password": "",
     "no_proxy": "localhost,127.0.0.1,::1",
-    "channels": {"search": True, "api": True, "browser": True},
+    "channels": {"search": True, "api": True, "browser": True, "crawl": True},
     "updated_at": 0.0,
 }
 

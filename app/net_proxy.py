@@ -19,12 +19,13 @@ logger = logging.getLogger("agentsearch.net_proxy")
 
 async def main() -> None:
     logger.info(
-        "Starting combined proxy: fetch %s/%s + egress search/%s api/%s browser/%s control/%s",
+        "Starting combined proxy: fetch %s/%s + egress search/%s api/%s browser/%s crawl/%s control/%s",
         fetch_proxy.LISTEN_PORT,
         fetch_proxy.BROWSER_LISTEN_PORT,
         egress_proxy.SEARCH_PORT,
         egress_proxy.API_PORT,
         egress_proxy.BROWSER_PORT,
+        egress_proxy.CRAWL_PORT,
         egress_proxy.CONTROL_PORT,
     )
     await asyncio.gather(egress_proxy.main(), fetch_proxy.main())

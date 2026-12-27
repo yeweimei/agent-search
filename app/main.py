@@ -2347,7 +2347,10 @@ async def engines() -> list[EngineInfo]:
 # Admin panel (LAN-only)
 # ---------------------------------------------------------------------------
 
+from app.admin.crawl4ai import api_router as crawl4ai_admin_router, ui_router as crawl4ai_ui_router
 app.include_router(admin_router)
+app.include_router(crawl4ai_admin_router)
+app.include_router(crawl4ai_ui_router)
 # Remote MCP (Streamable HTTP, stateless) for clients that cannot run the
 # stdio agent-search-mcp bridge locally. Protected by the Bearer auth above.
 # Exact routes for both "/mcp" and "/mcp/" avoid Starlette's 307 slash redirect.

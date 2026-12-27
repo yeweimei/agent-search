@@ -176,7 +176,7 @@ def test_admin_proxy_config_never_returns_password(admin_env) -> None:
             "username": "clash-user",
             "password": "proxy-password-value",
             "no_proxy": "localhost,127.0.0.1",
-            "channels": {"search": True, "api": False, "browser": True},
+            "channels": {"search": True, "api": False, "browser": True, "crawl": False},
         },
     )
     assert saved.status_code == 200, saved.text
@@ -184,7 +184,7 @@ def test_admin_proxy_config_never_returns_password(admin_env) -> None:
     assert body["enabled"] is True
     assert body["password_set"] is True
     assert "password" not in body
-    assert body["channels"] == {"search": True, "api": False, "browser": True}
+    assert body["channels"] == {"search": True, "api": False, "browser": True, "crawl": False}
 
     raw = load_egress_config(store.egress_path)
     assert raw["password"] == "proxy-password-value"

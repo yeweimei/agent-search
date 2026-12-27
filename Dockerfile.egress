@@ -12,5 +12,5 @@ RUN groupadd --system --gid 10001 egressproxy \
 
 USER egressproxy
 ENV PYTHONUNBUFFERED=1
-EXPOSE 8888 8887 8889 8890 8891 8892
+EXPOSE 8888 8887 8889 8890 8891 8893 8892
 CMD ["python", "-m", "app.net_proxy"]

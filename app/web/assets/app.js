@@ -1,6 +1,6 @@
 /* AgentSearch admin panel — vanilla JS + Bootstrap 5 components (vendored). */
 (() => {
-  const TABS = ['overview', 'tokens', 'engines', 'searxng', 'search', 'read', 'proxy', 'guide'];
+  const TABS = ['overview', 'tokens', 'engines', 'searxng', 'search', 'read', 'proxy', 'crawl4ai', 'guide'];
   const STATUS_MAP = {
     healthy: ['正常', 'success'],
     degraded: ['降级', 'warning'],
@@ -188,6 +188,7 @@
     if (tab === 'engines') loadEngines();
     if (tab === 'searxng') loadSearxngPage();
     if (tab === 'proxy') loadProxy();
+    if (tab === 'crawl4ai') loadCrawl4aiPage();
     if (tab === 'guide') renderGuide();
     closeMobileSidebar();
   }
@@ -697,7 +698,7 @@
   // ------------------------------------------------------------------ proxy
   function updateProxyToggleState() {
     const on = $('proxy-enabled').checked;
-    ['proxy-ch-search', 'proxy-ch-api', 'proxy-ch-browser'].forEach(id => {
+    ['proxy-ch-search', 'proxy-ch-api', 'proxy-ch-browser', 'proxy-ch-crawl'].forEach(id => {
       $(id).disabled = !on;
       $(id).closest('.form-check').classList.toggle('opacity-50', !on);
     });
@@ -716,6 +717,7 @@
       $('proxy-ch-search').checked = !!(cfg.channels || {}).search;
       $('proxy-ch-api').checked = !!(cfg.channels || {}).api;
       $('proxy-ch-browser').checked = !!(cfg.channels || {}).browser;
+      $('proxy-ch-crawl').checked = (cfg.channels || {}).crawl !== false;
       $('proxy-status').textContent = cfg.updated_at ? `最近修改：${fmtTime(cfg.updated_at)}` : '';
       updateProxyToggleState();
     } catch (err) { $('proxy-status').textContent = `读取失败：${err.message}`; }
@@ -731,6 +733,7 @@
         search: $('proxy-ch-search').checked,
         api: $('proxy-ch-api').checked,
         browser: $('proxy-ch-browser').checked,
+        crawl: $('proxy-ch-crawl').checked,
       },
     };
     const password = $('proxy-password').value;
@@ -770,6 +773,202 @@
     } finally {
       btn.disabled = false;
     }
+  }
+
+  // ------------------------------------------------------------------ crawl4ai
+  const C4_GROUPS = [
+    {
+      title: '请求限制与资源治理（limits）',
+      fields: [
+        { key: 'limits.max_body_bytes', label: '最大请求体 (字节)', type: 'number', step: 1024 },
+        { key: 'limits.max_pages', label: '深度爬取最大页数 (0=不限)', type: 'number', step: 1 },
+        { key: 'limits.max_depth', label: '深度爬取最大深度 (0=不限)', type: 'number', step: 1 },
+        { key: 'limits.wall_clock_s', label: '单次爬取总超时 (秒, 0=不限)', type: 'number', step: 10 },
+        { key: 'limits.queue.maxsize', label: '后台队列最大长度', type: 'number', step: 50 },
+        { key: 'limits.queue.workers', label: '后台队列并发工作数', type: 'number', step: 1 },
+        { key: 'limits.queue.per_principal', label: '单调用方并发上限 (0=不限)', type: 'number', step: 1 },
+      ],
+    },
+    {
+      title: '频率限制与任务缓存（rate_limiting / redis）',
+      fields: [
+        { key: 'rate_limiting.enabled', label: '启用接口限流', type: 'bool' },
+        { key: 'rate_limiting.default_limit', label: '默认限流额度 (如 1000/minute)', type: 'text' },
+        { key: 'redis.task_ttl_seconds', label: '任务结果保留时间 (秒)', type: 'number', step: 60 },
+      ],
+    },
+    {
+      title: '爬虫行为与限速（crawler）',
+      fields: [
+        { key: 'crawler.base_config.simulate_user', label: '模拟真实用户行为 (simulate_user)', type: 'bool' },
+        { key: 'crawler.memory_threshold_percent', label: '内存占用阈值 (%)', type: 'number', step: 1 },
+        { key: 'crawler.rate_limiter.enabled', label: '启用抓取间隔限速', type: 'bool' },
+        { key: 'crawler.rate_limiter.base_delay_min', label: '基础延时最小 (秒)', type: 'number', step: 0.1 },
+        { key: 'crawler.rate_limiter.base_delay_max', label: '基础延时最大 (秒)', type: 'number', step: 0.1 },
+        { key: 'crawler.timeouts.stream_init', label: '流式初始化超时 (秒)', type: 'number', step: 1 },
+        { key: 'crawler.timeouts.batch_process', label: '批处理超时 (秒)', type: 'number', step: 10 },
+      ],
+    },
+    {
+      title: '浏览器池与渲染（对新建浏览器实例生效）',
+      fields: [
+        { key: 'crawler.pool.max_pages', label: '浏览器池最大页面数', type: 'number', step: 1 },
+        { key: 'crawler.pool.idle_ttl_sec', label: '空闲浏览器回收秒数 (0=关闭)', type: 'number', step: 30 },
+        { key: 'crawler.pool.max_pages_before_recycle', label: '单上下文复用页数上限 (0=关闭)', type: 'number', step: 10 },
+        { key: 'crawler.browser.kwargs.headless', label: '无头模式 (headless)', type: 'bool' },
+        { key: 'crawler.browser.kwargs.text_mode', label: '纯文本模式 (text_mode)', type: 'bool' },
+      ],
+    },
+    {
+      title: '模型与 Webhook / 日志（llm / webhooks / logging）',
+      fields: [
+        { key: 'llm.provider', label: '默认 LLM 提供方 (如 openai/xxx)', type: 'text' },
+        { key: 'logging.level', label: '日志级别', type: 'select', options: ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'] },
+        { key: 'webhooks.enabled', label: '启用 Webhook 回调', type: 'bool' },
+        { key: 'webhooks.retry.max_attempts', label: 'Webhook 重试次数', type: 'number', step: 1 },
+        { key: 'webhooks.retry.initial_delay_ms', label: '首次重试延时 (ms)', type: 'number', step: 500 },
+        { key: 'webhooks.retry.max_delay_ms', label: '最大重试延时 (ms)', type: 'number', step: 1000 },
+        { key: 'webhooks.retry.timeout_ms', label: 'Webhook 单次超时 (ms)', type: 'number', step: 1000 },
+      ],
+    },
+  ];
+
+  function _c4InputId(key) { return 'c4f-' + key.replace(/[^a-zA-Z0-9]/g, '__'); }
+
+  function renderCrawl4aiForm(settings) {
+    const root = $('c4-config-form');
+    root.innerHTML = C4_GROUPS.map(group => {
+      const cells = group.fields.map(f => {
+        const id = _c4InputId(f.key);
+        const val = settings[f.key];
+        if (f.type === 'bool') {
+          return `<div class="col-12 col-md-6 col-xl-4"><div class="form-check form-switch mb-2">
+            <input id="${id}" class="form-check-input" type="checkbox" ${val ? 'checked' : ''}>
+            <label class="form-check-label" for="${id}">${esc(f.label)}</label></div></div>`;
+        }
+        if (f.type === 'select') {
+          const opts = f.options.map(o => `<option value="${esc(o)}" ${o === val ? 'selected' : ''}>${esc(o)}</option>`).join('');
+          return `<div class="col-12 col-md-6 col-xl-4"><label class="form-label mb-1" for="${id}">${esc(f.label)}</label>
+            <select id="${id}" class="form-select form-select-sm">${opts}</select></div>`;
+        }
+        const t = f.type === 'number' ? 'number' : 'text';
+        const stepAttr = f.step !== undefined ? ` step="${f.step}"` : '';
+        return `<div class="col-12 col-md-6 col-xl-4"><label class="form-label mb-1" for="${id}">${esc(f.label)}</label>
+          <input id="${id}" type="${t}"${stepAttr} class="form-control form-control-sm" value="${esc(val ?? '')}"></div>`;
+      }).join('');
+      return `<div class="border rounded p-3 mb-3"><div class="fw-medium mb-3">${esc(group.title)}</div><div class="row g-3">${cells}</div></div>`;
+    }).join('');
+  }
+
+  async function loadCrawl4aiConfig() {
+    const status = $('c4-config-status');
+    try {
+      const data = await api('/crawl4ai/config');
+      renderCrawl4aiForm(data.settings || {});
+      $('c4-config-note').textContent = data.note || '';
+      status.textContent = `备份可用：上次备份 ${data.has_backup ? '有' : '无'}，初始配置 ${data.has_initial ? '有' : '无'}`;
+    } catch (err) {
+      status.textContent = '配置加载失败：' + err.message;
+      $('c4-config-form').innerHTML = `<div class="alert alert-warning mb-0">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function loadCrawl4aiStatusAndProxy() {
+    try {
+      const st = await api('/crawl4ai/status');
+      $('c4-status-badges').innerHTML = `${badge(st.healthy, 'Crawl4AI 健康', 'Crawl4AI 异常')} ${badge(st.token_configured, 'Token 已配置', 'Token 未配置')}`;
+      $('c4-status-detail').textContent = `${st.detail} · 内部地址 ${st.internal_url} · 配置文件 ${st.config_dir}/config.yml`;
+    } catch (err) {
+      $('c4-status-badges').innerHTML = badge(false, '', '状态读取失败');
+      $('c4-status-detail').textContent = err.message;
+    }
+    try {
+      const cfg = await api('/proxy');
+      state.proxy = cfg;
+      const ch = (cfg.channels || {}).crawl !== false;
+      $('c4-quick-enabled').checked = !!cfg.enabled;
+      $('c4-quick-crawl').checked = ch;
+      const upstreamText = cfg.enabled ? `上游 ${cfg.proxy_url || '(未填写)'}` : '代理总开关关闭，当前直连';
+      $('c4-proxy-summary').textContent = `${upstreamText} · crawl 通道${ch ? '开启' : '关闭'} · SearXNG(search) 通道${(cfg.channels || {}).search !== false ? '开启' : '关闭'}`;
+    } catch (err) {
+      $('c4-proxy-summary').textContent = '代理状态读取失败：' + err.message;
+    }
+  }
+
+  async function loadCrawl4aiPage(force = false) {
+    await Promise.all([loadCrawl4aiStatusAndProxy(), loadCrawl4aiConfig()]);
+    const frame = $('c4-iframe');
+    if (!frame.getAttribute('src')) {
+      setC4Frame('playground');
+    }
+  }
+
+  function setC4Frame(kind) {
+    const frame = $('c4-iframe');
+    const target = '/web/crawl4ai/page/' + (kind === 'dashboard' ? 'dashboard' : 'playground');
+    if (frame.getAttribute('src') !== target) frame.setAttribute('src', target);
+    $('c4-btn-playground').classList.toggle('active', kind !== 'dashboard');
+    $('c4-btn-dashboard').classList.toggle('active', kind === 'dashboard');
+  }
+
+  function gotoProxyTab() { activateTab('proxy'); }
+
+  async function saveCrawl4aiQuickProxy() {
+    try {
+      await api('/proxy', { method: 'PUT', body: {
+        enabled: $('c4-quick-enabled').checked,
+        channels: { crawl: $('c4-quick-crawl').checked },
+      }});
+      await loadCrawl4aiStatusAndProxy();
+      toast('代理开关已保存，下一跳连接即生效');
+    } catch (err) { toast('保存代理失败：' + err.message, 'danger'); }
+  }
+
+  async function testCrawl4aiProxy() {
+    const box = $('c4-proxy-test-result');
+    box.textContent = '测试中...';
+    try {
+      const data = await api('/proxy/test', { method: 'POST', body: {
+        channel: 'crawl', url: $('c4-proxy-test-url').value.trim(),
+      }});
+      box.textContent = pretty(data);
+    } catch (err) { box.textContent = '测试失败：' + err.message; }
+  }
+
+  async function saveCrawl4aiConfig() {
+    const settings = {};
+    for (const group of C4_GROUPS) {
+      for (const f of group.fields) {
+        const el = $(_c4InputId(f.key));
+        if (!el) continue;
+        if (f.type === 'bool') settings[f.key] = el.checked;
+        else if (f.type === 'number') settings[f.key] = Number(el.value);
+        else settings[f.key] = el.value;
+      }
+    }
+    const status = $('c4-config-status');
+    status.textContent = '保存中...';
+    try {
+      const data = await api('/crawl4ai/config', { method: 'PUT', body: { settings } });
+      renderCrawl4aiForm(data.settings || settings);
+      status.textContent = '已保存并即时生效（已自动备份上一次配置）';
+      toast('Crawl4AI 配置已保存');
+    } catch (err) {
+      status.textContent = '保存失败：' + err.message;
+      toast('保存失败：' + err.message, 'danger');
+    }
+  }
+
+  async function restoreCrawl4aiConfig(target) {
+    const label = target === 'initial' ? '初始配置' : '上次修改前的配置';
+    const ok = await confirmDialog({ title: '恢复 Crawl4AI 配置', message: `确定恢复为${label}？`, okText: '恢复' });
+    if (!ok) return;
+    try {
+      const data = await api('/crawl4ai/config/restore', { method: 'POST', body: { target } });
+      renderCrawl4aiForm(data.settings || {});
+      $('c4-config-status').textContent = `已恢复为${label}`;
+      toast('配置已恢复');
+    } catch (err) { toast('恢复失败：' + err.message, 'danger'); }
   }
 
   // ------------------------------------------------------------------ guide
@@ -1233,6 +1432,10 @@
   window.loadOverview = loadOverview;
   window.changePassword = changePassword;
   window.loadProxy = loadProxy; window.saveProxy = saveProxy; window.clearProxyPassword = clearProxyPassword; window.testProxy = testProxy;
+  window.loadCrawl4aiPage = loadCrawl4aiPage; window.loadCrawl4aiConfig = loadCrawl4aiConfig;
+  window.saveCrawl4aiConfig = saveCrawl4aiConfig; window.restoreCrawl4aiConfig = restoreCrawl4aiConfig;
+  window.saveCrawl4aiQuickProxy = saveCrawl4aiQuickProxy; window.testCrawl4aiProxy = testCrawl4aiProxy;
+  window.setC4Frame = setC4Frame; window.gotoProxyTab = gotoProxyTab;
   window.loadEngines = loadEngines; window.setEnginePreference = setEnginePreference; window.resetEngines = resetEngines;
   window.goEnginePage = goEnginePage; window.setEnginePageSize = setEnginePageSize; window.setEngineStatusFilter = setEngineStatusFilter;
   window.loadSearxngPage = loadSearxngPage; window.loadSearxngSettings = loadSearxngSettings;

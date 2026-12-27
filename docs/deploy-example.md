@@ -91,8 +91,8 @@ SEARXNG_CONTROL_TOKEN='<random-64-hex>'
 
 # Bundled Crawl4AI service (port 11235). Generate with: openssl rand -hex 32
 CRAWL4AI_API_TOKEN='<random-64-hex-crawl4ai>'
-# Optional proxy used ONLY by Crawl4AI itself. Leave empty for direct egress.
-CRAWL4AI_UPSTREAM_PROXY=
+# Point at unified egress crawl channel so panel proxy settings control Crawl4AI too.
+CRAWL4AI_UPSTREAM_PROXY=http://172.30.0.40:8893
 
 # Optional ownership/docker-group defaults for the searxng-ctl sidecar:
 # SEARXNG_CTL_UID, SEARXNG_CTL_GID (owner of searxng/settings.yml) and
@@ -121,12 +121,16 @@ docker compose --project-name agentsearch ps
 ```
 
 Before starting (or after adding `crawl4ai` to an existing stack), prepare the
-Crawl4AI bind directories and give them ownership of the container's `appuser`
-(UID/GID `999:999`):
+Crawl4AI bind directories and the seed `config.yml`:
 
 ```bash
-mkdir -p crawl4ai-data crawl4ai-outputs
+mkdir -p crawl4ai-data crawl4ai-outputs crawl4ai-config
+# Extract the image's default config.yml once (no build needed):
+docker run --rm --entrypoint cat "${CRAWL4AI_IMAGE:-unclecode/crawl4ai:latest}" /app/config.yml > crawl4ai-config/config.yml
+# Crawl4AI appuser (999:999) reads data; API container (uid 10001) writes config & backups.
 sudo chown -R 999:999 crawl4ai-data crawl4ai-outputs
+sudo chown -R 10001:10001 crawl4ai-config
+sudo chmod 644 crawl4ai-config/config.yml
 chmod 600 .env
 ```
 
@@ -313,7 +317,9 @@ Caveats:
 Open `/web` → 代理设置:
 
 - Master switch: enable the upstream proxy or use direct egress
-- Channels: `search`, `api`, `browser` can be toggled independently
+- Channels: `search` (SearXNG), `api` (content fetch), `browser`, and `crawl` (Crawl4AI)
+  can be toggled independently; SearXNG and Crawl4AI share the same master switch
+  and upstream proxy URL
 - Upstream proxy URL, optional username/password, and `NO_PROXY`
 - Test button: tests the active configuration for a selected channel
 
@@ -398,10 +404,24 @@ Key behavior and settings:
 - **Authentication**: Crawl4AI 0.9+ requires `Authorization: Bearer <token>` on
   endpoints like `/crawl`. Generate `CRAWL4AI_API_TOKEN` with `openssl rand -hex
   32` in `.env` (mode `600`); `/health` stays unauthenticated for healthchecks.
-- **Independent upstream proxy**: `CRAWL4AI_UPSTREAM_PROXY` configures an HTTP
-  proxy used **only by Crawl4AI itself**. It is separate from the admin panel's
-  egress proxy switch (which governs `search`, `api`, and `browser` channels of
-  `egress-proxy`). Leave it empty for direct egress.
+- **Merged proxy control**: by default `CRAWL4AI_UPSTREAM_PROXY` points at
+  `http://172.30.0.40:8893` — the `egress-proxy` `crawl` channel. As a result the
+  admin panel's **代理设置** master switch, upstream proxy address, and
+  `Crawl4AI 爬虫` (`crawl`) channel toggle control both SearXNG and Crawl4AI from
+  one place, applying on the next connection with **no container restarts**.
+- **Panel Crawl4AI tab (`/web#crawl4ai`)**: includes quick proxy switches for the
+  shared `crawl` channel, a **graphical configuration form** (rate limits,
+  limits/queue, crawler delay/timeouts/pool/memory, headless/text mode, LLM
+  provider, webhook retry, log level), and embedded official **Playground** and
+  **Monitor Dashboard** views hosted under `/web`.
+- **Live `config.yml` updates**: `./crawl4ai-config/config.yml` is bind-mounted
+  onto Crawl4AI's `/app/config.yml` and the API's `/config-c4/config.yml`. The API
+  edits whitelisted fields in place (preserving the mount inode and keeping
+  `.bak` / `.initial` backups) — Crawl4AI's `load_config()` re-reads it per
+  request, so changes take effect immediately. Auth/server/security keys are
+  never editable from the form. Token authentication is injected server-side
+  by the admin session proxy (`/web/api/crawl4ai/upstream/...` with CSRF), so the
+  embedded UIs never receive the real Crawl4AI token.
 - **Storage & resources**: data persists in `./crawl4ai-data` (container
   `/home/appuser/.crawl4ai`) and `./crawl4ai-outputs` (`/var/lib/crawl4ai/outputs`),
   owned by UID/GID `999:999`. Runs non-root (`appuser`), read-only rootfs, `cap_drop:

@@ -6,6 +6,7 @@ search engines, API/content fetching, and browser rendering independently:
 * ``EGRESS_SEARCH_PORT``  (default 8889) -> channel ``search`` (SearXNG)
 * ``EGRESS_API_PORT``     (default 8890) -> channel ``api`` (API / fetch-proxy)
 * ``EGRESS_BROWSER_PORT`` (default 8891) -> channel ``browser`` (browser service)
+* ``EGRESS_CRAWL_PORT``    (default 8893) -> channel ``crawl`` (Crawl4AI service)
 
 The proxy validates public destinations itself, then either opens a direct
 connection or tunnels through the configured HTTP upstream proxy.  It never
@@ -39,6 +40,7 @@ LISTEN_HOST = os.getenv("EGRESS_LISTEN_HOST", "0.0.0.0").strip() or "0.0.0.0"
 SEARCH_PORT = int(os.getenv("EGRESS_SEARCH_PORT", "8889"))
 API_PORT = int(os.getenv("EGRESS_API_PORT", "8890"))
 BROWSER_PORT = int(os.getenv("EGRESS_BROWSER_PORT", "8891"))
+CRAWL_PORT = int(os.getenv("EGRESS_CRAWL_PORT", "8893"))
 CONTROL_PORT = int(os.getenv("EGRESS_CONTROL_PORT", "8892"))
 CONNECT_TIMEOUT = float(os.getenv("EGRESS_CONNECT_TIMEOUT", "15"))
 MAX_HEADER_BYTES = int(os.getenv("EGRESS_MAX_HEADER_BYTES", "65536"))
@@ -357,7 +359,7 @@ async def _handle_control_client(
             body = await _read_json_body(reader, headers)
             channel = str(body.get("channel") or "").strip().lower()
             if channel not in CHANNELS:
-                raise EgressBlockedError("channel must be one of search, api, browser")
+                raise EgressBlockedError(f"channel must be one of {', '.join(CHANNELS)}")
             test_url = str(body.get("url") or "https://www.google.com")
             parsed = urlsplit(test_url)
             if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -406,6 +408,7 @@ async def main() -> None:
         ("search", SEARCH_PORT),
         ("api", API_PORT),
         ("browser", BROWSER_PORT),
+        ("crawl", CRAWL_PORT),
     ]
     servers = []
     for channel, port in listeners:

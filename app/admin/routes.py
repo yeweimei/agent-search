@@ -485,8 +485,8 @@ async def test_proxy(
 ) -> JSONResponse:
     require_csrf(request, session)
     channel = str((payload or {}).get("channel") or "search").strip().lower()
-    if channel not in {"search", "api", "browser"}:
-        raise HTTPException(status_code=400, detail="channel must be search, api, or browser")
+    if channel not in {"search", "api", "browser", "crawl"}:
+        raise HTTPException(status_code=400, detail="channel must be search, api, browser, or crawl")
     test_url = str((payload or {}).get("url") or "https://www.google.com").strip()
     control_url = os.getenv("EGRESS_CONTROL_URL", "http://egress-proxy:8892").rstrip("/")
     try:

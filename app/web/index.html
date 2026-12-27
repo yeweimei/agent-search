@@ -68,6 +68,7 @@
             <button class="nav-link nav-item text-start" data-tab="engines">搜索引擎</button>
             <button class="nav-link nav-item text-start" data-tab="searxng">SearXNG 配置</button>
             <button class="nav-link nav-item text-start" data-tab="proxy">代理设置</button>
+            <button class="nav-link nav-item text-start" data-tab="crawl4ai">Crawl4AI</button>
             <div class="nav-group-label">调试</div>
             <button class="nav-link nav-item text-start" data-tab="search">搜索测试</button>
             <button class="nav-link nav-item text-start" data-tab="read">正文读取</button>
@@ -393,7 +394,7 @@
 
         <section id="tab-proxy" class="tab-panel d-none">
           <div class="page-head">
-            <div><h1 class="h4 mb-1">代理设置</h1><p class="text-secondary small mb-0">统一控制搜索、正文抓取和浏览器流量；切换下一个连接生效，不重启 SearXNG。</p></div>
+            <div><h1 class="h4 mb-1">代理设置</h1><p class="text-secondary small mb-0">统一控制 SearXNG 搜索、正文抓取、浏览器与 Crawl4AI 流量；切换下一跳连接生效，无需重启容器。</p></div>
             <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadProxy()">刷新</button>
           </div>
           <div class="card mb-3">
@@ -403,29 +404,36 @@
                 <label class="form-check-label fw-medium" for="proxy-enabled">总开关：启用代理</label>
               </div>
               <div class="row g-2 mb-3">
-                <div class="col-12 col-md-4">
+                <div class="col-6 col-md-3">
                   <div class="form-check">
                     <input id="proxy-ch-search" class="form-check-input" type="checkbox">
                     <label class="form-check-label small" for="proxy-ch-search">搜索（SearXNG）</label>
                   </div>
                 </div>
-                <div class="col-12 col-md-4">
+                <div class="col-6 col-md-3">
                   <div class="form-check">
                     <input id="proxy-ch-api" class="form-check-input" type="checkbox">
                     <label class="form-check-label small" for="proxy-ch-api">正文抓取（API）</label>
                   </div>
                 </div>
-                <div class="col-12 col-md-4">
+                <div class="col-6 col-md-3">
                   <div class="form-check">
                     <input id="proxy-ch-browser" class="form-check-input" type="checkbox">
                     <label class="form-check-label small" for="proxy-ch-browser">浏览器渲染</label>
                   </div>
                 </div>
+                <div class="col-6 col-md-3">
+                  <div class="form-check">
+                    <input id="proxy-ch-crawl" class="form-check-input" type="checkbox">
+                    <label class="form-check-label small" for="proxy-ch-crawl">Crawl4AI 爬虫</label>
+                  </div>
+                </div>
               </div>
+              <p class="small text-secondary mt-0 mb-3">SearXNG 与 Crawl4AI 已合并共用此代理设置：总开关和上游地址同时控制两者，各通道开关可单独微调。</p>
               <div class="row g-3">
                 <div class="col-12">
                   <label class="form-label small" for="proxy-url">上游代理地址</label>
-                  <input id="proxy-url" class="form-control" placeholder="http://192.168.3.232:7897">
+                  <input id="proxy-url" class="form-control" placeholder="http://<proxy-host>:7897">
                 </div>
                 <div class="col-12 col-md-6">
                   <label class="form-label small" for="proxy-username">用户名（可选）</label>
@@ -457,6 +465,7 @@
                     <option value="search">search：搜索</option>
                     <option value="api">api：正文抓取</option>
                     <option value="browser">browser：浏览器</option>
+                    <option value="crawl">crawl：Crawl4AI</option>
                   </select>
                 </div>
                 <div class="col-12 col-md-6">
@@ -467,6 +476,87 @@
                 </div>
               </div>
               <pre id="proxy-test-result" class="code-view mt-3 mb-0">尚未测试</pre>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-crawl4ai" class="tab-panel d-none">
+          <div class="page-head">
+            <div><h1 class="h4 mb-1">Crawl4AI 控制面板</h1><p class="text-secondary small mb-0">接入自带控制台与图形化配置；代理与 SearXNG 共用统一设置，参数保存即时生效。</p></div>
+            <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadCrawl4aiPage(true)">刷新</button>
+          </div>
+
+          <div class="row g-3 mb-3">
+            <div class="col-12 col-xl-6">
+              <div class="card h-100">
+                <div class="card-body">
+                  <h2 class="h6 mb-3">运行状态</h2>
+                  <div id="c4-status-badges" class="mb-2">读取中...</div>
+                  <div id="c4-status-detail" class="small text-secondary">-</div>
+                </div>
+              </div>
+            </div>
+            <div class="col-12 col-xl-6">
+              <div class="card h-100">
+                <div class="card-body">
+                  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                    <h2 class="h6 mb-0">代理设置（与 SearXNG 合并共用）</h2>
+                    <button class="btn btn-sm btn-outline-primary" type="button" onclick="gotoProxyTab()">完整代理设置</button>
+                  </div>
+                  <div id="c4-proxy-summary" class="small text-secondary mb-3">-</div>
+                  <div class="d-flex flex-wrap gap-4 mb-3">
+                    <div class="form-check form-switch">
+                      <input id="c4-quick-enabled" class="form-check-input" type="checkbox" role="switch">
+                      <label class="form-check-label small" for="c4-quick-enabled">启用统一代理总开关</label>
+                    </div>
+                    <div class="form-check form-switch">
+                      <input id="c4-quick-crawl" class="form-check-input" type="checkbox">
+                      <label class="form-check-label small" for="c4-quick-crawl">Crawl4AI 通道走代理</label>
+                    </div>
+                  </div>
+                  <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+                    <button class="btn btn-sm btn-primary" type="button" onclick="saveCrawl4aiQuickProxy()">保存开关</button>
+                    <input id="c4-proxy-test-url" class="form-control form-control-sm" style="max-width:230px" value="https://example.com" placeholder="测试目标 URL">
+                    <button class="btn btn-sm btn-outline-secondary" type="button" onclick="testCrawl4aiProxy()">测试 crawl 通道</button>
+                  </div>
+                  <pre id="c4-proxy-test-result" class="code-view small mb-0" style="max-height:110px;overflow:auto">尚未测试</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card mb-3">
+            <div class="card-body">
+              <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                <div>
+                  <h2 class="h6 mb-1">Crawl4AI 图形化参数配置</h2>
+                  <p class="small text-secondary mb-0" id="c4-config-note">保存后立即写入 config.yml，Crawl4AI 每次请求重新读取。</p>
+                </div>
+                <div class="btn-group flex-wrap">
+                  <button class="btn btn-sm btn-primary" type="button" onclick="saveCrawl4aiConfig()">保存配置</button>
+                  <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadCrawl4aiConfig()">重载</button>
+                  <button class="btn btn-sm btn-outline-secondary" type="button" onclick="restoreCrawl4aiConfig('bak')">撤销上次修改</button>
+                  <button class="btn btn-sm btn-outline-warning" type="button" onclick="restoreCrawl4aiConfig('initial')">恢复初始配置</button>
+                </div>
+              </div>
+              <div id="c4-config-status" class="small text-secondary mb-2"></div>
+              <div id="c4-config-form" class="small text-secondary">加载中...</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-body">
+              <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                <div>
+                  <h2 class="h6 mb-1">Crawl4AI 自带控制台（已自动鉴权，无需填 Token）</h2>
+                  <p class="small text-secondary mb-0">内嵌官方 Playground 测试台与 Monitor 监控台；管理会话关闭后自动失效。</p>
+                </div>
+                <div class="btn-group">
+                  <button id="c4-btn-playground" class="btn btn-sm btn-outline-primary active" type="button" onclick="setC4Frame('playground')">Playground 测试台</button>
+                  <button id="c4-btn-dashboard" class="btn btn-sm btn-outline-primary" type="button" onclick="setC4Frame('dashboard')">监控台 Dashboard</button>
+                </div>
+              </div>
+              <iframe id="c4-iframe" title="Crawl4AI 自带控制台" style="width:100%;height:840px;border:1px solid #dee2e6;border-radius:6px;background:#ffffff"></iframe>
             </div>
           </div>
         </section>
