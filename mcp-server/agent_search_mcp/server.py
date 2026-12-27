@@ -72,6 +72,11 @@ def _build_search_params(arguments: dict | None, default_count: int = 10) -> dic
         params["mode"] = args["mode"]
     if args.get("fetch"):
         params["fetch"] = "true"
+    for k in ("time_range", "language"):
+        if args.get(k):
+            params[k] = args[k]
+    if args.get("page"):
+        params["page"] = args["page"]
     if args.get("rerank") is True:
         params["rerank"] = "true"
     elif args.get("rerank") is False:
@@ -139,6 +144,9 @@ def make_server(
                         "exclude_domains": {"type": "string", "description": "Comma-separated domains to exclude"},
                         "fetch": {"type": "boolean", "description": "Also extract page content from top results", "default": False},
                         "rerank": {"type": "boolean", "description": "Use the server's local reranker model on an expanded candidate pool (omit to use server default)"},
+                        "time_range": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "Optional time filter day/week/month/year. Applies on engines supporting it (Bing web does not support it; auto pools auto-include yandex for time_range)"},
+                        "page": {"type": "integer", "minimum": 1, "maximum": 50, "default": 1, "description": "1-based result page (default 1)"},
+                        "language": {"type": "string", "description": "Optional SearXNG language hint (e.g. zh-CN, en-US). Omit to let SearXNG auto-detect and allow mixed-language results."},
                     },
                     "required": ["query"],
                 },
@@ -156,6 +164,9 @@ def make_server(
                         "exclude_domains": {"type": "string", "description": "Comma-separated domains to exclude"},
                         "fetch": {"type": "boolean", "description": "Also extract page content from top results", "default": False},
                         "rerank": {"type": "boolean", "description": "Use the server's local reranker model on an expanded candidate pool (omit to use server default)"},
+                        "time_range": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "Optional time filter day/week/month/year. Applies on engines supporting it (Bing web does not support it; auto pools auto-include yandex for time_range)"},
+                        "page": {"type": "integer", "minimum": 1, "maximum": 50, "default": 1, "description": "1-based result page (default 1)"},
+                        "language": {"type": "string", "description": "Optional SearXNG language hint (e.g. zh-CN, en-US). Omit to let SearXNG auto-detect and allow mixed-language results."},
                     },
                     "required": ["query"],
                 },
@@ -360,7 +371,7 @@ def make_server(
                         "mode": arguments.get("mode", "general"),
                         "count": arguments.get("count", 10),
                     }
-                    _add_optional(params, arguments, "domain", "exclude_domains")
+                    _add_optional(params, arguments, "domain", "exclude_domains", "time_range", "page", "language")
                     if arguments.get("fetch"):
                         params["fetch"] = "true"
                     if arguments.get("rerank") is True:

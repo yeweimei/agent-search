@@ -455,6 +455,38 @@ async def delete_token(
 
 
 # ------------------------------------------------------------------ egress
+@router.get("/monitor/search")
+async def search_monitor(session: dict = Depends(require_admin)) -> dict:
+    """Read-only search runtime monitor snapshot for the admin panel (session auth only)."""
+    from app import main as main_mod
+    from app.custom_engines import custom_engines_status
+    from app.rerank import is_rerank_available, rerank_base_url
+
+    snap = await main_mod.query_db.get_monitor_snapshot(hours=24)
+    try:
+        health = await main_mod._readiness_status()
+        searxng_ok = bool(health.searxng_available)
+        c4_available = bool(health.crawl4ai_available)
+        c4_status = health.crawl4ai_status
+    except Exception:
+        searxng_ok, c4_available, c4_status = False, False, "unreachable"
+    proxy_cfg = public_egress_config(get_store().read_egress_config())
+    return {
+        **snap,
+        "backends": {
+            "searxng_ok": searxng_ok,
+            "crawl4ai_available": c4_available,
+            "crawl4ai_status": c4_status,
+            "rerank_configured": bool(rerank_base_url()),
+            "rerank_default_enabled": is_rerank_available(None),
+            "proxy_enabled": bool(proxy_cfg.get("enabled")),
+            "proxy_channels": proxy_cfg.get("channels") or {},
+        },
+        "custom_engines": custom_engines_status(),
+        "providers": main_mod._provider_stats_snapshot(),
+    }
+
+
 @router.get("/proxy")
 async def get_proxy(session: dict = Depends(require_admin)) -> dict:
     store = get_store()

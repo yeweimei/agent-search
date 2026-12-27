@@ -214,6 +214,8 @@ services:
       - RERANK_TIMEOUT=${RERANK_TIMEOUT:-15}
       - RERANK_DOC_MAX_CHARS=${RERANK_DOC_MAX_CHARS:-400}
       - CRAWL4AI_READ_TIMEOUT=${CRAWL4AI_READ_TIMEOUT:-25}
+      # Comma-separated engines excluded from automatic default pool (explicit engines= still works).
+      - DEFAULT_POOL_EXCLUDE=${DEFAULT_POOL_EXCLUDE:-yandex}
       - CRAWL4AI_CRAWL_TIMEOUT=${CRAWL4AI_CRAWL_TIMEOUT:-75}
       - CRAWL4AI_API_TOKEN=${CRAWL4AI_API_TOKEN:-}
       - NETWORK_ROUTE=direct

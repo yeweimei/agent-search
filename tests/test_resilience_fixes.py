@@ -138,6 +138,7 @@ async def test_strategy_skips_disabled_provider_packs_and_merges_general_pool(
 
     monkeypatch.setattr(main, "_query_searxng_remote", fake_remote)
     main.cache.clear()
+    monkeypatch.setenv("DEFAULT_POOL_EXCLUDE", "")
     resp = await main._search_strategy_impl(q="2026 news", count=1, mode="general", fetch=False)
     assert resp.results
     # Disabled providers wikipedia/wikidata/hackernews are skipped.
@@ -167,4 +168,7 @@ async def test_bare_query_searxng_respects_default_engine_filter(monkeypatch: py
 
     monkeypatch.setattr(main, "_query_searxng_remote", fake_remote)
     await main._query_searxng("bare call", count=5)
-    assert captured == ["bing,yandex"] or set(captured[0].split(",")) == {"bing", "yandex"}
+    assert captured[-1] == "bing"
+    monkeypatch.setenv("DEFAULT_POOL_EXCLUDE", "")
+    await main._query_searxng("bare call 2", count=5)
+    assert set(captured[-1].split(",")) == {"bing", "yandex"}

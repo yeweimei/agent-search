@@ -92,6 +92,7 @@ SEARXNG_CONTROL_TOKEN='<random-64-hex>'
 # Bundled Crawl4AI service (port 11235). Generate with: openssl rand -hex 32
 CRAWL4AI_API_TOKEN='<random-64-hex-crawl4ai>'
 # Point at unified egress crawl channel so panel proxy settings control Crawl4AI too.
+DEFAULT_POOL_EXCLUDE=yandex
 CRAWL4AI_UPSTREAM_PROXY=http://172.30.0.40:8893
 
 # Optional ownership/docker-group defaults for the searxng-ctl sidecar:

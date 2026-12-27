@@ -34,7 +34,7 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import AsyncGenerator, Literal
+from typing import Any, AsyncGenerator, Literal
 from urllib.parse import urlparse
 
 import httpx
@@ -821,8 +821,17 @@ async def _default_search_engine_selection(query: str | None = None) -> EngineSe
         return None
 
     is_cjk = bool(query and re.search(r"[\u4e00-\u9fff]", query))
+    # Engines excluded from *automatic* default pools (still enabled and usable via explicit engines=).
+    # Default excludes yandex: direct-connection timeouts frequently degrade default pools without adding hits.
+    exclude_auto = {
+        part.strip().lower()
+        for part in os.getenv("DEFAULT_POOL_EXCLUDE", "yandex").split(",")
+        if part.strip()
+    }
     unique: dict[str, EngineDescriptor] = {}
     for descriptor in catalog.values():
+        if descriptor.name.lower() in exclude_auto:
+            continue
         if descriptor.name in CUSTOM_ENGINE_NAMES and descriptor.name != "baidu-direct":
             # Other custom engines (e.g. slow browser-based quark) stay explicit-only.
             continue
@@ -865,15 +874,23 @@ async def _query_searxng_remote(
     engines: str | None = None,
     categories: str | None = None,
     timeout: float | None = None,
+    *,
+    language: str | None = None,
+    time_range: str | None = None,
+    page: int = 1,
 ) -> SearxngQueryResponse:
     """Query SearXNG and return raw results."""
     assert http_client is not None
     start = time.monotonic()
-    params: dict = {"q": query, "format": "json", "pageno": 1}
+    params: dict = {"q": query, "format": "json", "pageno": max(1, int(page or 1))}
     if engines:
         params["engines"] = engines
     if categories:
         params["categories"] = categories
+    if language and str(language).strip() and str(language).strip().lower() != "auto":
+        params["language"] = str(language).strip()[:20]
+    if time_range:
+        params["time_range"] = str(time_range).strip().lower()
     request_kwargs = {"params": params}
     if timeout is not None:
         request_kwargs["timeout"] = timeout
@@ -913,14 +930,62 @@ def _split_custom_engine_param(engines: str | None) -> tuple[list[str], list[str
     return custom, remaining
 
 
+def _time_range_extra(time_range: str | None, language: str | None, page: int) -> dict[str, Any]:
+    # Only pass non-default kwargs so older wrappers/mocks with fixed signatures stay compatible.
+    extra: dict[str, Any] = {}
+    if language and str(language).strip():
+        extra["language"] = str(language).strip()[:20]
+    if time_range:
+        extra["time_range"] = str(time_range).strip().lower()
+    if page and int(page) != 1:
+        extra["page"] = int(page)
+    return extra
+
+
+def _unwrap_query_param(value: Any) -> Any:
+    """Unwrap FastAPI Query defaults when route functions are called directly in Python."""
+    return value.default if value.__class__.__name__ == "Query" and hasattr(value, "default") else value
+
+
+def _with_time_range_engine(engines_value: str, time_range: str | None, allow_augment: bool = True) -> str:
+    """Ensure a time_range-capable engine is present on automatic pools.
+
+    SearXNG skips any engine with time_range_support=False (notably Bing web) when
+    time_range is passed, which otherwise yields 0 results from the SearXNG leg.
+    Only augment automatic pools (allow_augment=True); explicit engines= are respected as-is.
+    """
+    if not time_range or not allow_augment:
+        return engines_value
+    parts = [x.strip() for x in (engines_value or "").split(",") if x.strip()]
+    lower = {x.lower() for x in parts}
+    if "yandex" not in lower and "yandex" not in _disabled_engine_keys():
+        parts.append("yandex")
+    return ",".join(parts)
+
+
+def _validate_time_range_param(value: str | None) -> str | None:
+    value = _unwrap_query_param(value)
+    if value is None or not str(value).strip():
+        return None
+    normalized = str(value).strip().lower()
+    if normalized not in {"day", "week", "month", "year"}:
+        raise HTTPException(status_code=400, detail="Invalid time_range (use day, week, month, or year)")
+    return normalized
+
+
 async def _query_searxng(
     query: str,
     count: int = 10,
     engines: str | None = None,
     categories: str | None = None,
     timeout: float | None = None,
+    *,
+    language: str | None = None,
+    time_range: str | None = None,
+    page: int = 1,
 ) -> SearxngQueryResponse:
     """Route a query to SearXNG and/or selected AgentSearch-native custom engines."""
+    extra = _time_range_extra(time_range, language, page)
     if not engines and categories is None:
         # Ensure secondary endpoints (deep_search, policy_search, etc.) also
         # respect AgentSearch engine disables rather than hitting all native
@@ -931,7 +996,7 @@ async def _query_searxng(
     custom_names, remaining = _split_custom_engine_param(engines)
     if not custom_names:
         return await _query_searxng_remote(
-            query, count=count, engines=engines, categories=categories, timeout=timeout
+            query, count=count, engines=engines, categories=categories, timeout=timeout, **extra
         )
 
     async def _custom_part(name: str) -> SearxngQueryResponse:
@@ -941,8 +1006,9 @@ async def _query_searxng(
             timeout_s = 18.0
         timeout_s = min(max(timeout_s, 3.0), 60.0)
         try:
+            custom_extra = {"page": int(page)} if page and int(page) != 1 else {}
             outcome = await asyncio.wait_for(
-                query_custom_engine(name, query, count * 2),
+                query_custom_engine(name, query, count * 2, **custom_extra),
                 timeout=timeout_s,
             )
         except asyncio.TimeoutError:
@@ -973,6 +1039,7 @@ async def _query_searxng(
                     engines=(",".join(remaining) if remaining else None),
                     categories=categories,
                     timeout=timeout,
+                    **extra,
                 )
             except httpx.HTTPError as exc:
                 return SearxngQueryResponse(
@@ -1162,6 +1229,9 @@ async def _search_strategy_impl(
     exclude_domains: str | None = None,
     fetch: bool = False,
     rerank: bool | None = None,
+    time_range: str | None = None,
+    page: int = 1,
+    language: str | None = None,
 ) -> SearchResponse:
     """Run a named strategy without silently falling through to default engines."""
     start = time.time()
@@ -1171,10 +1241,18 @@ async def _search_strategy_impl(
     if len(q) > 500:
         raise HTTPException(status_code=400, detail="Query too long (max 500 chars)")
 
+    time_range = _validate_time_range_param(time_range)
+    page = _unwrap_query_param(page)
+    language = _unwrap_query_param(language)
+    page = max(1, min(int(page or 1), 50))
     normalized_mode = _normalize_search_mode(mode)
     cache_domain = domain or ""
     cache_exclude_domains = exclude_domains or ""
-    cache_engines = f"mode:{normalized_mode}" + ("|rr=1" if is_rerank_available(rerank) else "")
+    cache_engines = (
+        f"mode:{normalized_mode}"
+        + ("|rr=1" if is_rerank_available(rerank) else "")
+        + f"|p={page}|tr={time_range or ''}|lang={language or ''}"
+    )
     cached_resp = cache.get(q, cache_engines, count, cache_domain, cache_exclude_domains, fetch)
     if cached_resp is not None:
         cached_resp.meta.cached = True
@@ -1248,11 +1326,13 @@ async def _search_strategy_impl(
             try:
                 if catalog_error:
                     raise httpx.ConnectError(str(catalog_error.detail))
+                qs_engines = _with_time_range_engine(engine_selection.value, time_range, allow_augment=True)
                 upstream = await _query_searxng(
                     query_text,
                     count * 2,
-                    engine_selection.value,
+                    qs_engines,
                     categories=pack.categories,
+                    **_time_range_extra(time_range, language, page),
                 )
             except httpx.HTTPError as exc:
                 upstream = _upstream_error_response(exc)
@@ -1370,6 +1450,8 @@ async def _search_strategy_impl(
             fallback_reason=fallback_reason,
             reranked=did_rerank,
             rerank_time_ms=rerank_ms,
+            page=page,
+            time_range=time_range,
             **_upstream_metadata(*upstream_responses),
         ),
     )
@@ -1394,6 +1476,9 @@ async def search(
     exclude_domains: str | None = Query(None, description="Comma-separated domains to exclude"),
     fetch: bool = Query(False, description="Fetch page content via kill chain"),
     rerank: bool | None = Query(None, description="Use local reranker on an expanded candidate pool (default: server RERANK_DEFAULT)"),
+    time_range: str | None = Query(None, description="Time filter day/week/month/year for time-capable engines (bing web lacks support and is skipped by SearXNG; auto pools also include yandex for time_range)"),
+    page: int = Query(1, ge=1, le=50, description="1-based result page (mapped to SearXNG pageno)"),
+    language: str | None = Query(None, max_length=20, description="Optional SearXNG language hint (e.g. zh-CN, en-US); omit for auto/mixed-language"),
 ) -> SearchResponse:
     """Search the web and return deduplicated, scored results."""
     start = time.time()
@@ -1409,6 +1494,9 @@ async def search(
             exclude_domains=exclude_domains,
             fetch=fetch,
             rerank=rerank,
+            time_range=time_range,
+            page=page,
+            language=language,
         )
 
     if not q or not q.strip():
@@ -1423,7 +1511,12 @@ async def search(
     cache_domain = domain or ""
     cache_exclude_domains = exclude_domains or ""
     want_rerank = is_rerank_available(rerank)
-    cache_key_engines = f"{resolved_engines}|rr=1" if want_rerank else resolved_engines
+    time_range = _validate_time_range_param(time_range)
+    page = _unwrap_query_param(page)
+    language = _unwrap_query_param(language)
+    page = max(1, min(int(page or 1), 50))
+    lang_norm = (language or "").strip()[:20] or None
+    cache_key_engines = (f"{resolved_engines}|rr=1" if want_rerank else resolved_engines) + f"|p={page}|tr={time_range or ''}|lang={lang_norm or ''}"
     target_count = recall_size_for(count, rerank)
     cached_resp = cache.get(q, cache_key_engines, count, cache_domain, cache_exclude_domains, fetch)
     if cached_resp is not None:
@@ -1439,7 +1532,8 @@ async def search(
 
     searx_error = None
     try:
-        upstream = await _query_searxng(query_text, count * 2, resolved_engines or None)
+        query_engines = _with_time_range_engine(resolved_engines, time_range, allow_augment=not engines)
+        upstream = await _query_searxng(query_text, count * 2, query_engines or None, **_time_range_extra(time_range, lang_norm, page))
     except httpx.HTTPError as e:
         if engines or not browser_discovery_available():
             _record_searxng_error_attempt(resolved_engines or "default", e, start)
@@ -1499,6 +1593,8 @@ async def search(
             fallback_reason=fallback_reason,
             reranked=did_rerank,
             rerank_time_ms=rerank_ms,
+            page=page,
+            time_range=time_range,
             **_upstream_metadata(*upstream_responses),
         ),
     )
@@ -1517,6 +1613,9 @@ async def search_strategy(
     exclude_domains: str | None = Query(None, description="Comma-separated domains to exclude"),
     fetch: bool = Query(False, description="Fetch page content via kill chain"),
     rerank: bool | None = Query(None, description="Use local reranker on an expanded candidate pool"),
+    time_range: str | None = Query(None, description="Time filter: day, week, month, or year"),
+    page: int = Query(1, ge=1, le=50, description="1-based result page"),
+    language: str | None = Query(None, max_length=20, description="Optional SearXNG language hint"),
 ) -> SearchResponse:
     """Search using a named strategy with visible engine-pack attempts."""
     return await _search_strategy_impl(
@@ -1527,6 +1626,9 @@ async def search_strategy(
         exclude_domains=exclude_domains,
         fetch=fetch,
         rerank=rerank,
+        time_range=time_range,
+        page=page,
+        language=language,
     )
 
 
@@ -1537,9 +1639,12 @@ async def search_extract(
     engines: str | None = Query(None, description="Comma-separated engine names"),
     mode: str | None = Query(None, description="Named strategy: general, browser, code, academic, news, private, reference, or community"),
     rerank: bool | None = Query(None, description="Use local reranker on an expanded candidate pool"),
+    time_range: str | None = Query(None, description="Time filter: day, week, month, or year"),
+    page: int = Query(1, ge=1, le=50, description="1-based result page"),
+    language: str | None = Query(None, max_length=20, description="Optional SearXNG language hint"),
 ) -> SearchResponse:
     """Search and extract content from top results via kill chain."""
-    return await search(q=q, count=count, engines=engines, mode=mode, domain=None, exclude_domains=None, fetch=True, rerank=rerank)
+    return await search(q=q, count=count, engines=engines, mode=mode, domain=None, exclude_domains=None, fetch=True, rerank=rerank, time_range=time_range, page=page, language=language)
 
 
 @app.get("/search/deep", response_model=SearchResponse)

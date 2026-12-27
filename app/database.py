@@ -1,5 +1,7 @@
 """SQLite database for query logging and statistics."""
 
+import asyncio
+import math
 import sqlite3
 import os
 import time
@@ -66,13 +68,7 @@ class QueryDatabase:
                 return
             raise
     
-    async def log_query(self, query: str, engines: List[str], result_count: int, response_time_ms: float):
-        """Log a search query with bounded SQLite lock waiting."""
-        if self.disabled:
-            return
-        timestamp = time.time()
-        rows = [(query, timestamp, engine, result_count, response_time_ms) for engine in engines]
-
+    def _log_query_sync(self, rows: List[tuple]) -> None:
         try:
             with self._connect() as conn:
                 conn.executemany("""
@@ -85,15 +81,30 @@ class QueryDatabase:
                 self.disabled = True
             # Query analytics must never turn a search into a 500.
             return
+
+    async def log_query(self, query: str, engines: List[str], result_count: int, response_time_ms: float):
+        """Log a search query in a worker thread so SQLite I/O never blocks the event loop."""
+        if self.disabled or not engines:
+            return
+        timestamp = time.time()
+        rows = [(query, timestamp, engine, result_count, response_time_ms) for engine in engines]
+        try:
+            # Analytics are best-effort: never hold a search request hostage to a slow disk/lock.
+            await asyncio.wait_for(asyncio.to_thread(self._log_query_sync, rows), timeout=3.0)
+        except Exception:
+            return
     
     async def get_stats(self) -> Dict:
-        """Get query statistics."""
+        """Get query statistics without blocking the event loop."""
         if self.disabled:
             return {
                 'total_queries': 0,
                 'queries_per_engine': {},
                 'avg_results_per_engine': {},
             }
+        return await asyncio.to_thread(self._get_stats_sync)
+
+    def _get_stats_sync(self) -> Dict:
         with self._connect() as conn:
             conn.row_factory = sqlite3.Row
 
@@ -175,6 +186,97 @@ class QueryDatabase:
                     "disabled": True,
                 }
             raise
+
+
+
+    def _monitor_snapshot_sync(self, hours: int) -> dict:
+        cutoff = time.time() - hours * 3600
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT timestamp, query, engine, result_count, response_time_ms FROM query_log WHERE timestamp >= ? ORDER BY timestamp DESC",
+                (cutoff,),
+            ).fetchall()
+
+        # log_query writes one row per engine sharing the same timestamp/query batch:
+        # group them back into logical query events to avoid multiplying counts.
+        grouped: dict[float, dict] = {}
+        for ts, q, eng, rc, ms in rows:
+            ev = grouped.get(ts)
+            if ev is None:
+                ev = {"timestamp": ts, "query": q, "result_count": int(rc or 0), "response_time_ms": float(ms or 0.0), "engines": []}
+                grouped[ts] = ev
+            if eng and eng not in ev["engines"]:
+                ev["engines"].append(eng)
+        events = sorted(grouped.values(), key=lambda e: e["timestamp"], reverse=True)
+        durations = sorted(ev["response_time_ms"] for ev in events)
+
+        def pct(p: float) -> float:
+            if not durations:
+                return 0.0
+            idx = min(len(durations) - 1, max(0, math.ceil(p / 100.0 * len(durations)) - 1))
+            return round(durations[idx], 1)
+
+        avg_ms = round(sum(durations) / len(durations), 1) if durations else 0.0
+        slow_5s = sum(1 for d in durations if d >= 5000)
+        slow_10s = sum(1 for d in durations if d >= 10000)
+        zero_results = sum(1 for ev in events if ev["result_count"] == 0)
+
+        # Hourly buckets for last 24 hours in local time.
+        local_now = time.localtime()
+        bucket_defs = []
+        base = int(time.time())
+        current_hour_start = base - (local_now.tm_sec + local_now.tm_min * 60)
+        for h in range(hours - 1, -1, -1):
+            start_ts = current_hour_start - h * 3600
+            label = time.strftime("%H:00", time.localtime(start_ts))
+            bucket_defs.append((start_ts, start_ts + 3600, label))
+        buckets = []
+        for b_start, b_end, label in bucket_defs:
+            evs = [ev for ev in events if b_start <= ev["timestamp"] < b_end]
+            b_durs = [ev["response_time_ms"] for ev in evs]
+            buckets.append({
+                "label": label,
+                "count": len(evs),
+                "avg_ms": round(sum(b_durs) / len(b_durs), 1) if b_durs else 0.0,
+                "max_ms": round(max(b_durs), 1) if b_durs else 0.0,
+            })
+
+        def brief(ev: dict) -> dict:
+            return {
+                "timestamp": ev["timestamp"],
+                "query": ev["query"][:120],
+                "engines": ev["engines"][:8],
+                "result_count": ev["result_count"],
+                "response_time_ms": round(ev["response_time_ms"], 1),
+            }
+
+        slowest = sorted(events, key=lambda e: e["response_time_ms"], reverse=True)[:10]
+        return {
+            "window_hours": hours,
+            "summary": {
+                "total": len(events),
+                "avg_ms": avg_ms,
+                "p50_ms": pct(50),
+                "p95_ms": pct(95),
+                "max_ms": round(max(durations), 1) if durations else 0.0,
+                "over_5s": slow_5s,
+                "over_10s": slow_10s,
+                "zero_results": zero_results,
+            },
+            "hourly": buckets,
+            "recent": [brief(ev) for ev in events[:20]],
+            "slowest": [brief(ev) for ev in slowest],
+        }
+
+    async def get_monitor_snapshot(self, hours: int = 24) -> dict:
+        """Return aggregated query-log metrics offloaded to a worker thread."""
+        if self.disabled:
+            return {
+                "window_hours": hours,
+                "summary": {"total": 0, "avg_ms": 0, "p50_ms": 0, "p95_ms": 0, "max_ms": 0, "over_5s": 0, "over_10s": 0, "zero_results": 0},
+                "hourly": [], "recent": [], "slowest": [], "disabled": True,
+            }
+        return await asyncio.to_thread(self._monitor_snapshot_sync, max(1, min(int(hours), 168)))
 
 
 # Global instance

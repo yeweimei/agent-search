@@ -163,11 +163,11 @@ class BaiduDirectClient:
         self._throttle()
         self._session.get(_BAIDU_HOME_URL, headers={"User-Agent": _BAIDU_UA}, timeout=self.timeout_seconds)
 
-    def _fetch_once_locked(self, query: str) -> str:
+    def _fetch_once_locked(self, query: str, page: int = 1) -> str:
         self._throttle()
         resp = self._session.get(
             _BAIDU_SEARCH_URL,
-            params={"wd": query},
+            params={"wd": query, "pn": max(0, (int(page) - 1) * 10)},
             headers={"User-Agent": _BAIDU_UA, "Referer": _BAIDU_HOME_URL},
             timeout=self.timeout_seconds,
         )
@@ -175,7 +175,7 @@ class BaiduDirectClient:
             raise RuntimeError(f"Baidu returned HTTP {getattr(resp, 'status_code', '?')}")
         return str(resp.text)
 
-    def _search_sync(self, query: str, count: int) -> list[dict]:
+    def _search_sync(self, query: str, count: int, page: int = 1) -> list[dict]:
         with self._lock:
             now = self._clock()
             if now < self._blocked_until:
@@ -188,7 +188,7 @@ class BaiduDirectClient:
                     if self._session is None:
                         self._session = self._session_factory()
                         self._warmup_locked()
-                    html_text = self._fetch_once_locked(query)
+                    html_text = self._fetch_once_locked(query, page=page)
                     if not _looks_like_captcha(html_text):
                         return parse_baidu_html(html_text, limit=count)
                     # First CAPTCHA: drop cookies/session and retry once after warmup.
@@ -208,8 +208,18 @@ class BaiduDirectClient:
                 f"Baidu unavailable ({str(last_exc or 'error')[:120]}); cooling down for {int(self.cooldown_seconds)}s"
             ) from last_exc
 
-    async def search(self, query: str, count: int = 10) -> list[dict]:
-        return await asyncio.to_thread(self._search_sync, query, count)
+    async def search(self, query: str, count: int = 10, page: int = 1) -> list[dict]:
+        return await asyncio.to_thread(self._search_sync, query, count, page)
+
+    def status(self) -> dict:
+        now = self._clock()
+        remaining = max(0, int(self._blocked_until - now)) if self._blocked_until > now else 0
+        return {
+            "cooldown_remaining_s": remaining,
+            "cooldown_seconds": int(self.cooldown_seconds),
+            "min_interval_s": self.min_interval,
+            "timeout_s": self.timeout_seconds,
+        }
 
 
 _baidu_client: BaiduDirectClient | None = None
@@ -225,14 +235,14 @@ def get_baidu_client() -> BaiduDirectClient:
     return _baidu_client
 
 
-async def query_custom_engine(name: str, query: str, count: int = 10) -> CustomEngineResult:
+async def query_custom_engine(name: str, query: str, count: int = 10, page: int = 1) -> CustomEngineResult:
     """Run one AgentSearch-native custom engine and return normalized results/errors."""
     normalized = " ".join(str(name).strip().lower().split())
     limit = max(1, min(int(count or 10), 30))
 
     if normalized == BAIDU_DIRECT_NAME:
         try:
-            rows = await get_baidu_client().search(query, limit)
+            rows = await get_baidu_client().search(query, limit, page=max(1, int(page or 1)))
             return CustomEngineResult(results=rows[:limit])
         except BaiduCooldownError as exc:
             return CustomEngineResult(error=str(exc)[:200])
@@ -263,3 +273,18 @@ async def query_custom_engine(name: str, query: str, count: int = 10) -> CustomE
         return CustomEngineResult(results=rows)
 
     return CustomEngineResult(error=f"Unknown custom engine: {name}")
+
+
+
+def custom_engines_status() -> dict:
+    """Read-only runtime status for admin monitoring (no secrets)."""
+    if _baidu_client is not None:
+        baidu = _baidu_client.status()
+    else:
+        baidu = {
+            "cooldown_remaining_s": 0,
+            "cooldown_seconds": int(_float_env("BAIDU_DIRECT_COOLDOWN", 900.0, 30.0, 86400.0)),
+            "min_interval_s": _float_env("BAIDU_DIRECT_MIN_INTERVAL", 4.0, 1.0, 30.0),
+            "timeout_s": _float_env("BAIDU_DIRECT_TIMEOUT", 8.0, 2.0, 30.0),
+        }
+    return {"baidu-direct": baidu}

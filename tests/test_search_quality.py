@@ -25,9 +25,15 @@ async def test_language_aware_default_pool(monkeypatch: pytest.MonkeyPatch) -> N
     assert zh is not None
     assert zh.value.split(",") == ["baidu-direct", "bing"]
 
+    # Default auto pool excludes yandex (direct-connection timeouts); explicit-only & still enabled.
     en = await main._default_search_engine_selection(query="OpenClaw github")
     assert en is not None
-    assert "bing" in en.value and "yandex" in en.value and "baidu-direct" not in en.value and "quark" not in en.value
+    assert "bing" in en.value and "yandex" not in en.value and "baidu-direct" not in en.value and "quark" not in en.value
+
+    # Operator can restore yandex into default pool via env.
+    monkeypatch.setenv("DEFAULT_POOL_EXCLUDE", "")
+    en2 = await main._default_search_engine_selection(query="OpenClaw github")
+    assert en2 is not None and set(en2.value.split(",")) == {"bing", "yandex"}
 
 
 def test_cjk_bigram_scoring_surfaces_relevant_results_over_token_noise() -> None:

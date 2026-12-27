@@ -694,6 +694,12 @@ The root AgentSearch API, SDK, Docker stack, and docs are MIT licensed. The MCP 
 
 Pass `extraction_schema` (for example `{"type": "JsonCssExtractionStrategy", "schema": {"name": "Links", "baseSelector": "body", "fields": [{"name": "text", "selector": "a", "type": "text"}]}}`). Note that Crawl4AI extracts fields from **descendants** of `baseSelector`: set `baseSelector` to a container (`body`, `div`, `article`, ...) and each field `selector` to a **non-empty** child selector (`h2`, `a`, `.title`). Using an empty selector (`""`) or setting `selector` equal to `baseSelector` returns `[]`. CSS selector note: `selector` targets descendants only.
 
+### Default pool filtering, time/page filters and runtime monitor
+
+- `DEFAULT_POOL_EXCLUDE` (default `yandex`) lists engines excluded from *automatic* default pools only; explicit `engines=yandex` still queries them.
+- `/search`, `/search/strategy` (and MCP `search`/`search_strategy`) accept optional `time_range` (`day|week|month|year`), `page` (1-50) and `language` (e.g. `zh-CN`, `en-US`; omitted = auto/mixed-language results).
+- Admin panel **运行监控** (`/web#monitor`) shows read-only 24h query metrics, hourly distribution, backend health, Baidu cooldown and per-engine latency stats.
+
 ### Optional local reranker
 
 Set `RERANK_BASE_URL` (e.g. `http://192.0.2.10:7000/v1`, documentation IP), optional `RERANK_API_KEY` and `RERANK_MODEL`, and `RERANK_DEFAULT=1` to enable a local reranker by default. Both `/v1/rerank` (OpenAI/Jina shape) and llama.cpp `/rerank` are supported. Requests run with `trust_env=False` (never routed through the proxy), and `rerank=true` or `rerank=false` on `/search`, `/search/strategy` or the MCP `search`/`search_strategy` tools overrides `RERANK_DEFAULT` per call. When enabled, candidates are expanded to `RERANK_RECALL_SIZE` (default `max(2*count, 12)`, max 80), each candidate text is capped at `RERANK_DOC_MAX_CHARS` (default 400), reranked before `fetch=true` content extraction, and automatically fall back to heuristic order if the reranker is unreachable within `RERANK_TIMEOUT` (default 15s). Response metadata reports `reranked` and `rerank_time_ms`.

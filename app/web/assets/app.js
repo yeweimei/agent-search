@@ -1,6 +1,6 @@
 /* AgentSearch admin panel — vanilla JS + Bootstrap 5 components (vendored). */
 (() => {
-  const TABS = ['overview', 'tokens', 'engines', 'searxng', 'search', 'read', 'proxy', 'crawl4ai', 'guide'];
+  const TABS = ['overview', 'monitor', 'tokens', 'engines', 'searxng', 'search', 'read', 'proxy', 'crawl4ai', 'guide'];
   const STATUS_MAP = {
     healthy: ['正常', 'success'],
     degraded: ['降级', 'warning'],
@@ -184,6 +184,8 @@
     if (opts.updateHash !== false && window.location.hash !== '#' + tab) window.location.hash = tab;
     if (tab === 'overview') loadOverview();
     else refreshHealthBanner();
+    if (tab === 'monitor') loadMonitor();
+    else stopMonitorTimer();
     if (tab === 'tokens') loadTokens();
     if (tab === 'engines') loadEngines();
     if (tab === 'searxng') loadSearxngPage();
@@ -772,6 +774,110 @@
       toast('测试失败：' + err.message, 'danger');
     } finally {
       btn.disabled = false;
+    }
+  }
+
+
+  // ------------------------------------------------------------------ monitor
+  let monTimer = null;
+  function stopMonitorTimer() {
+    if (monTimer) { clearInterval(monTimer); monTimer = null; }
+  }
+  function toggleMonitorAutoRefresh(checked) {
+    stopMonitorTimer();
+    if (checked && state.tab === 'monitor') {
+      monTimer = setInterval(() => loadMonitor(true), 30000);
+    }
+  }
+
+  function fmtMs(ms) {
+    const v = Number(ms) || 0;
+    return v >= 1000 ? (v / 1000).toFixed(2) + ' s' : Math.round(v) + ' ms';
+  }
+
+  async function loadMonitor(quiet = false) {
+    try {
+      const data = await api('/monitor/search');
+      const s = data.summary || {};
+      const kpis = [
+        ['24h 查询数', String(s.total ?? 0), '逻辑查询去重后'],
+        ['平均耗时', fmtMs(s.avg_ms), '全部查询均值'],
+        ['P50 耗时', fmtMs(s.p50_ms), '一半查询快于此值'],
+        ['P95 耗时', fmtMs(s.p95_ms), '95% 查询快于此值'],
+        ['超过 10 秒', String(s.over_10s ?? 0), (s.over_5s ?? 0) + ' 次超过 5 秒'],
+        ['零结果次数', String(s.zero_results ?? 0), s.total ? Math.round(100 * (s.zero_results || 0) / s.total) + '% 占比' : '0% 占比'],
+      ];
+      $('mon-kpis').innerHTML = kpis.map(([label, val, sub], i) => `
+        <div class="col-6 col-md-4 col-xl-2">
+          <div class="card h-100"><div class="card-body py-3">
+            <div class="small text-secondary mb-1">${esc(label)}</div>
+            <div class="h4 mb-1 fw-bold ${i === 4 && Number(s.over_10s || 0) > 0 ? 'text-danger' : ''}">${esc(val)}</div>
+            <div class="text-secondary" style="font-size:.78rem">${esc(sub)}</div>
+          </div></div>
+        </div>`).join('');
+
+      const b = data.backends || {};
+      $('mon-badges').innerHTML = [
+        `<span class="me-2">SearXNG ${badge(!!b.searxng_ok, '可用', '不可用')}</span>`,
+        `<span class="me-2">Crawl4AI ${badge(!!b.crawl4ai_available, '可用 (' + esc(b.crawl4ai_status) + ')', '不可用/未配 (' + esc(b.crawl4ai_status) + ')')}</span>`,
+        `<span class="me-2">重排 ${b.rerank_configured ? `<span class="badge text-bg-info">已配置</span> <span class="badge ${b.rerank_default_enabled ? 'text-bg-success' : 'text-bg-secondary'}">${b.rerank_default_enabled ? '默认开启' : '默认关闭'}</span>` : '<span class="badge text-bg-secondary">未配置</span>'}</span>`,
+        `<span>代理总开关 ${b.proxy_enabled ? '<span class="badge text-bg-warning">已开启</span>' : '<span class="badge text-bg-secondary">直连</span>'}</span>`,
+      ].join(' ');
+      const ce = (data.custom_engines || {})['baidu-direct'] || {};
+      const cd = Number(ce.cooldown_remaining_s || 0);
+      $('mon-custom').innerHTML = cd > 0
+        ? `Baidu 直连：<span class="badge text-bg-danger">验证码熔断冷却中，剩 ${esc(fmtDuration(cd))}</span>（冷却窗口 ${esc(fmtDuration(ce.cooldown_seconds))}，限频间隔 ${esc(ce.min_interval_s)}s）`
+        : `Baidu 直连：<span class="badge text-bg-success">未熔断</span> 限频间隔 ${esc(ce.min_interval_s ?? '-')}s，单次超时 ${esc(ce.timeout_s ?? '-')}s，触发风控后冷却 ${esc(fmtDuration(ce.cooldown_seconds))}`;
+
+      const hourly = data.hourly || [];
+      const maxC = Math.max(1, ...hourly.map(h => Number(h.count) || 0));
+      $('mon-hourly').innerHTML = hourly.length ? `
+        <div class="d-flex align-items-end w-100 px-1" style="height:115px;gap:2px">
+          ${hourly.map(h => {
+            const pct = h.count > 0 ? Math.max(6, Math.round(100 * h.count / maxC)) : 2;
+            const bg = h.count > 0 ? '#0070BF' : '#e9ecef';
+            return `<div title="${esc(h.label)}：${esc(h.count)} 次查询，平均 ${esc(fmtMs(h.avg_ms))}" style="flex:1;height:${pct}%;background:${bg};border-radius:2px 2px 0 0;min-width:2px"></div>`;
+          }).join('')}
+        </div>
+        <div class="d-flex justify-content-between small text-secondary px-1 mt-1"><span>${esc(hourly[0]?.label || '')}</span><span>${esc(hourly[Math.floor(hourly.length/2)]?.label || '')}</span><span>${esc(hourly[hourly.length-1]?.label || '')}</span></div>` : '<div class="small text-secondary">暂无小时数据</div>';
+      $('mon-updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+
+      const provs = data.providers || [];
+      if (!provs.length) {
+        $('mon-providers-wrap').innerHTML = '<div class="small text-secondary py-2">进程启动后还没有记录到引擎尝试数据。</div>';
+      } else {
+        const hMap = { healthy: '正常', degraded: '降级/空结果多', error: '报错多', unknown: '未调用' };
+        $('mon-providers-wrap').innerHTML = `<table class="table table-sm align-middle mb-0">
+          <thead><tr><th>引擎</th><th>来源</th><th>状态</th><th class="text-end">尝试</th><th class="text-end">成功率</th><th class="text-end">平均耗时</th><th class="text-end">P95</th><th>最近错误</th></tr></thead>
+          <tbody>${provs.map(p => `<tr>
+            <td class="fw-semibold">${esc(p.engine_name || p.name)}</td>
+            <td class="small text-secondary">${esc(p.source)}</td>
+            <td><span class="badge ${p.health === 'healthy' ? 'text-bg-success' : p.health === 'error' ? 'text-bg-danger' : p.health === 'unknown' ? 'text-bg-secondary' : 'text-bg-warning'}">${esc(hMap[p.health] || p.health)}</span></td>
+            <td class="text-end">${esc(p.attempts)}</td>
+            <td class="text-end">${esc(Math.round(Number(p.success_rate || 0) * 100))}%</td>
+            <td class="text-end">${esc(fmtMs(p.avg_latency_ms))}</td>
+            <td class="text-end">${esc(fmtMs(p.p95_latency_ms))}</td>
+            <td class="small text-danger text-truncate" style="max-width:220px" title="${esc(p.last_error || '')}">${esc(p.last_error || '-')}</td>
+          </tr>`).join('')}</tbody></table>`;
+      }
+
+      function qTable(rows, withTime) {
+        if (!rows || !rows.length) return '<div class="small text-secondary py-2">该时间范围内还没有查询记录。</div>';
+        return `<table class="table table-sm align-middle mb-0">
+          <thead><tr><th>时间</th><th>查询词</th><th>引擎</th><th class="text-end">结果数</th><th class="text-end">耗时</th></tr></thead>
+          <tbody>${rows.map(r => `<tr>
+            <td class="small text-secondary text-nowrap">${esc(new Date(Number(r.timestamp) * 1000).toLocaleTimeString('zh-CN', { hour12: false }))}</td>
+            <td class="text-truncate" style="max-width:230px" title="${esc(r.query)}">${esc(r.query)}</td>
+            <td class="small text-secondary">${esc((r.engines || []).join(','))}</td>
+            <td class="text-end">${esc(r.result_count)}</td>
+            <td class="text-end text-nowrap ${Number(r.response_time_ms) >= 10000 ? 'text-danger fw-semibold' : ''}">${esc(fmtMs(r.response_time_ms))}</td>
+          </tr>`).join('')}</tbody></table>`;
+      }
+      $('mon-recent-wrap').innerHTML = qTable(data.recent);
+      $('mon-slowest-wrap').innerHTML = qTable(data.slowest);
+      if (!quiet) toast('监控数据已刷新', 'secondary');
+    } catch (err) {
+      if (!quiet) toast('读取监控数据失败：' + err.message, 'danger');
     }
   }
 
@@ -1430,6 +1536,7 @@
   window.toggleToken = toggleToken; window.renameToken = renameToken; window.rotateToken = rotateToken; window.revokeToken = revokeToken;
   window.createToken = createToken;
   window.loadOverview = loadOverview;
+  window.loadMonitor = loadMonitor; window.toggleMonitorAutoRefresh = toggleMonitorAutoRefresh;
   window.changePassword = changePassword;
   window.loadProxy = loadProxy; window.saveProxy = saveProxy; window.clearProxyPassword = clearProxyPassword; window.testProxy = testProxy;
   window.loadCrawl4aiPage = loadCrawl4aiPage; window.loadCrawl4aiConfig = loadCrawl4aiConfig;

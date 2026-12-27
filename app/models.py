@@ -43,6 +43,8 @@ class SearchMeta(BaseModel):
     )
     reranked: bool = Field(False, description="Whether the optional reranker reordered this response")
     rerank_time_ms: float = Field(0.0, description="Time spent in the optional reranker")
+    page: int = Field(1, description="1-based result page requested")
+    time_range: str | None = Field(None, description="Time filter day/week/month/year requested")
 
 
 class SearchResponse(BaseModel):
