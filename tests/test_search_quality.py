@@ -15,6 +15,7 @@ async def test_language_aware_default_pool(monkeypatch: pytest.MonkeyPatch) -> N
         return {
             "baidu-direct": EngineDescriptor(name="baidu-direct", shortcut="bd", categories=["general"]),
             "shenma-direct": EngineDescriptor(name="shenma-direct", shortcut="sm", categories=["general"]),
+            "toutiao-direct": EngineDescriptor(name="toutiao-direct", shortcut="td", categories=["general"]),
             "bing": EngineDescriptor(name="bing", shortcut="b", categories=["general", "web"]),
             "yandex": EngineDescriptor(name="yandex", shortcut="yd", categories=["general"]),
             "quark": EngineDescriptor(name="quark", shortcut="qk", categories=["general"]),
@@ -24,12 +25,12 @@ async def test_language_aware_default_pool(monkeypatch: pytest.MonkeyPatch) -> N
 
     zh = await main._default_search_engine_selection(query="小米汽车 最新消息")
     assert zh is not None
-    assert zh.value.split(",") == ["baidu-direct", "shenma-direct", "bing"]
+    assert zh.value.split(",") == ["baidu-direct", "shenma-direct", "toutiao-direct", "bing"]
 
     # Default auto pool excludes yandex (direct-connection timeouts); explicit-only & still enabled.
     en = await main._default_search_engine_selection(query="OpenClaw github")
     assert en is not None
-    assert "bing" in en.value and "yandex" not in en.value and "baidu-direct" not in en.value and "shenma-direct" not in en.value and "quark" not in en.value
+    assert "bing" in en.value and "yandex" not in en.value and "baidu-direct" not in en.value and "shenma-direct" not in en.value and "toutiao-direct" not in en.value and "quark" not in en.value
 
     # Operator can restore yandex into default pool via env.
     monkeypatch.setenv("DEFAULT_POOL_EXCLUDE", "")

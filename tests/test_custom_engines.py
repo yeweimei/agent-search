@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import pytest
 from fastapi.testclient import TestClient
 
@@ -70,6 +71,125 @@ def test_shenma_parse_html_extracts_cards(monkeypatch: pytest.MonkeyPatch) -> No
     assert rows[0]["content"] == "高水平建设广西人工智能实验室"
     assert rows[0]["engines"] == ["shenma-direct"]
     assert rows[1]["title"] == "柳州 人工智能 政策"
+
+
+def _tt_block(data: dict) -> str:
+    payload = json.dumps(data, ensure_ascii=False)
+    return (
+        'window.T && (T.qf || T.flow) && (T.qf || T.flow).call(T,{ data: '
+        + payload
+        + ', src_id: "67-default", index: 0, impression_id: "x" });'
+    )
+
+
+def _toutiao_fixture() -> str:
+    zlink = (
+        "https://article.zlink.toutiao.com/J4dQM?alert=0&article.zlink=1"
+        "&h5_url=http%3A%2F%2Fwww.gxzf.gov.cn%2Fa.shtml"
+    )
+    blocks = [
+        _tt_block({
+            "cell_type": 67,
+            "display": {
+                "title": {"text": "<em>广西</em>人工智能三年行动方案", "marked": "<em>广西</em>人工智能三年行动方案"},
+                "summary": {"text": "高水平建设<em>广西人工智能</em>实验室"},
+                "info": {"url": zlink},
+            },
+        }),
+        _tt_block({
+            "cell_type": 67,
+            "title": "南宁<em>人工智能</em>政策",
+            "url": "https://www.nanning.gov.cn/b.html",
+            "summary": "南宁人工智能政策摘要",
+        }),
+        _tt_block({
+            "cell_type": 67,
+            "display": {"title": {"text": "重复结果"}, "info": {"url": zlink}},
+        }),
+        _tt_block({"cell_type": 21, "title": "", "display": {}}),
+        _tt_block({
+            "cell_type": 67,
+            "display": {"title": {"text": "无链接"}, "summary": {"text": "缺 url"}},
+        }),
+    ]
+    return '<html><head><title>广西 人工智能 政策-头条搜索</title></head><body>' + "".join(blocks) + "</body></html>"
+
+
+def test_toutiao_parse_html_unwraps_zlink_and_dedupes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ce, "is_safe_url", lambda url: True)
+    rows = ce.parse_toutiao_html(_toutiao_fixture(), limit=10)
+    assert [r["url"] for r in rows] == [
+        "http://www.gxzf.gov.cn/a.shtml",
+        "https://www.nanning.gov.cn/b.html",
+    ]
+    assert rows[0]["title"] == "广西人工智能三年行动方案"
+    assert rows[0]["content"] == "高水平建设广西人工智能实验室"
+    assert rows[0]["engines"] == ["toutiao-direct"]
+    assert rows[1]["title"] == "南宁人工智能政策"
+
+
+def test_toutiao_client_rate_limits_uses_offset_and_reuses_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ce, "is_safe_url", lambda url: True)
+    clock = _FakeClock()
+    fixture = _toutiao_fixture()
+    sessions: list[_FakeSession] = []
+
+    def factory() -> _FakeSession:
+        s = _FakeSession([fixture, fixture])
+        sessions.append(s)
+        return s
+
+    client = ce.ToutiaoDirectClient(
+        session_factory=factory, min_interval=2.0, clock=clock, sleep=clock.sleep
+    )
+    import asyncio
+
+    r1 = asyncio.run(client.search("广西 人工智能 政策", 5))
+    r2 = asyncio.run(client.search("广西 人工智能 政策", 5, page=2))
+    assert len(r1) == 2 and len(r2) == 2
+    assert len(sessions) == 1
+    calls = sessions[0].calls
+    assert len(calls) == 2
+    assert calls[0][1].get("keyword") == "广西 人工智能 政策"
+    assert calls[0][1].get("pd") == "synthesis"
+    assert calls[1][1].get("offset") == "10"
+    assert clock.sleeps and max(clock.sleeps) >= 1.0
+
+
+def test_toutiao_client_captcha_retry_then_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _FakeClock()
+    captcha_html = '<html><head><title>安全验证</title></head><body>verify</body></html>'
+    fixture = _toutiao_fixture()
+    sessions = [
+        _FakeSession([captcha_html]),
+        _FakeSession([captcha_html]),
+        _FakeSession([fixture]),
+    ]
+
+    def factory() -> _FakeSession:
+        return sessions.pop(0) if sessions else _FakeSession([fixture])
+
+    client = ce.ToutiaoDirectClient(
+        session_factory=factory,
+        min_interval=1.0,
+        cooldown_seconds=600.0,
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    import asyncio
+
+    with pytest.raises(ce.ToutiaoCooldownError):
+        asyncio.run(client.search("广西 人工智能 政策", 5))
+    assert len(sessions) == 1
+
+    with pytest.raises(ce.ToutiaoCooldownError):
+        asyncio.run(client.search("广西 人工智能 政策", 5))
+    assert len(sessions) == 1
+
+    clock.now += 700.0
+    monkeypatch.setattr(ce, "is_safe_url", lambda url: True)
+    rows = asyncio.run(client.search("广西 人工智能 政策", 5))
+    assert rows and len(sessions) == 0
 
 
 def test_baidu_parse_html_extracts_real_mu_urls(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -316,6 +436,7 @@ def test_custom_engines_registered_and_toggleable_in_admin(custom_api_env) -> No
     pub_names = {e["name"]: e["enabled"] for e in pub.json()}
     assert pub_names.get("baidu-direct") is True
     assert pub_names.get("shenma-direct") is True
+    assert pub_names.get("toutiao-direct") is True
     assert pub_names.get("quark") is True
 
     login = client.post(
@@ -353,6 +474,17 @@ def test_custom_engines_registered_and_toggleable_in_admin(custom_api_env) -> No
     )
     assert sm_reenable.status_code == 200, sm_reenable.text
 
+    # toutiao-direct resolves by its "td" shortcut too.
+    td_update = client.put(
+        "/web/api/engines", json={"engines": {"toutiao-direct": False}}, headers=headers
+    )
+    assert td_update.status_code == 200, td_update.text
+    assert client.get("/search", params={"q": "x", "engines": "td"}).status_code == 400
+    td_reenable = client.put(
+        "/web/api/engines", json={"engines": {"toutiao-direct": True}}, headers=headers
+    )
+    assert td_reenable.status_code == 200, td_reenable.text
+
 
 @pytest.mark.asyncio
 async def test_query_searxng_custom_only_and_mixed_routing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -385,12 +517,14 @@ async def test_query_searxng_custom_only_and_mixed_routing(monkeypatch: pytest.M
     assert remote_calls == []
 
     # Mixed: only SearXNG engines forwarded to remote SearXNG.
-    res2 = await main._query_searxng("test", count=5, engines="brave,baidu-direct,shenma-direct,quark")
+    res2 = await main._query_searxng(
+        "test", count=5, engines="brave,baidu-direct,shenma-direct,toutiao-direct,quark"
+    )
     assert len(remote_calls) == 1
     assert remote_calls[0]["engines"] == "brave"
     urls = {r["url"] for r in res2.results}
     assert "https://custom.example/baidu-direct" in urls and "https://custom.example/shenma-direct" in urls
-    assert "https://custom.example/quark" in urls
+    assert "https://custom.example/toutiao-direct" in urls and "https://custom.example/quark" in urls
 
     # Default (no engines) never adds custom names.
     res3 = await main._query_searxng("test", count=5)

@@ -841,7 +841,11 @@ async def _default_search_engine_selection(query: str | None = None) -> EngineSe
         raise HTTPException(status_code=503, detail="No search engines are enabled in AgentSearch")
 
     if is_cjk:
-        selected = [unique[name] for name in ("baidu-direct", "shenma-direct", "bing") if name in unique]
+        selected = [
+            unique[name]
+            for name in ("baidu-direct", "shenma-direct", "toutiao-direct", "bing")
+            if name in unique
+        ]
         if not selected:
             selected = [
                 d for d in unique.values()
