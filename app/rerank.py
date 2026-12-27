@@ -39,7 +39,7 @@ def is_rerank_available(request_enabled: bool | None = None) -> bool:
 def recall_size_for(count: int, request_enabled: bool | None) -> int:
     if not is_rerank_available(request_enabled):
         return count
-    default_recall = max(int(count) * 4, 20)
+    default_recall = max(int(count) * 2, 12)
     raw = int(os.getenv("RERANK_RECALL_SIZE", str(default_recall)) or default_recall)
     return min(max(raw, int(count)), 80)
 
@@ -109,9 +109,9 @@ async def rerank_texts(
         headers["Authorization"] = f"Bearer {api_key}"
 
     try:
-        timeout_s = min(max(float(os.getenv("RERANK_TIMEOUT", "5.0")), 0.5), 60.0)
+        timeout_s = min(max(float(os.getenv("RERANK_TIMEOUT", "15.0")), 0.5), 60.0)
     except (TypeError, ValueError):
-        timeout_s = 5.0
+        timeout_s = 15.0
 
     factory = client_factory or httpx.AsyncClient
 
@@ -151,7 +151,11 @@ async def apply_rerank(
         return candidates[:count], False, 0.0
 
     pool = candidates[:recall_size_for(count, request_enabled)]
-    texts = [f"{r.title}\n{r.snippet}".strip()[:2000] for r in pool]
+    try:
+        doc_chars = min(max(int(os.getenv("RERANK_DOC_MAX_CHARS", "400")), 80), 2000)
+    except (TypeError, ValueError):
+        doc_chars = 400
+    texts = [f"{r.title}\n{r.snippet}".strip()[:doc_chars] for r in pool]
     start = time.monotonic()
     scores = await rerank_texts(query, texts, top_n=min(count, len(pool)))
     elapsed_ms = round((time.monotonic() - start) * 1000, 1)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -91,6 +92,20 @@ class BatchReadRequest(BaseModel):
     """Request body for /read/batch."""
     urls: list[str] = Field(..., min_length=1, max_length=20, description="URLs to extract (max 20)")
     max_chars: int | None = Field(None, description="Max chars per result")
+    engine: Literal["auto", "fast", "crawl4ai"] = Field("auto", description="Extraction backend: auto (kill chain with Crawl4AI fallback), fast (kill chain only), or crawl4ai")
+
+
+class CrawlSiteRequest(BaseModel):
+    """Request body for /crawl/site — depth-limited Crawl4AI site crawl."""
+    url: str = Field(..., description="Starting public http(s) URL")
+    max_depth: int = Field(1, ge=0, le=3, description="Maximum link depth to follow (0-3)")
+    max_pages: int = Field(10, ge=1, le=30, description="Maximum pages to crawl (1-30)")
+    max_chars: int = Field(4000, ge=100, le=50000, description="Maximum Markdown characters per page")
+    include_external: bool = Field(False, description="Allow following links to external domains")
+    css_selector: str | None = Field(None, max_length=500, description="Optional CSS selector to extract a page subset")
+    extraction_schema: dict | None = Field(None, description="Optional JsonCssExtractionStrategy/JsonXPathExtractionStrategy schema")
+    strategy: Literal["bfs", "dfs"] = Field("bfs", description="Traversal strategy")
+    page_timeout_ms: int = Field(15000, ge=1000, le=60000, description="Per-page browser timeout in ms")
 
 
 class BatchReadResponse(BaseModel):
@@ -226,3 +241,5 @@ class HealthResponse(BaseModel):
     unresponsive_engines: list[str] = Field(default_factory=list)
     version: str = "1.0.0"
     network_route: str = Field(default_factory=lambda: os.getenv("NETWORK_ROUTE", "direct"))
+    crawl4ai_available: bool = Field(False, description="Whether the optional Crawl4AI service is reachable")
+    crawl4ai_status: str = Field("not_configured", description="Crawl4AI status: not_configured, ok, or unreachable")

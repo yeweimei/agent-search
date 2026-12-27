@@ -86,7 +86,7 @@ release. Use semantic version tags such as `v2.0.1`.
   feedback, hash routing, a global health banner and paginated engine lists.
 - Added a remote MCP endpoint at `/mcp` (stateless Streamable HTTP, mounted in
   the API process, same Bearer-token store and rate limits as the HTTP API).
-  It exposes the same 16 tools as the stdio `agent-search-mcp` package and
+  It exposes the same 18 tools as the stdio `agent-search-mcp` package and
   forwards tool calls with the caller's own token, so remote MCP clients no
   longer need a local Python package. The panel's Guide tab now documents both
   remote HTTP and local stdio setups.

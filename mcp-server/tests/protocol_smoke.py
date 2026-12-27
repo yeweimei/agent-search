@@ -15,7 +15,7 @@ EXPECTED_TOOLS = {
     "health", "engines", "providers_stats", "providers_health", "search",
     "search_strategy", "search_extract", "deep_search", "policy_search",
     "source_search", "source_institutions", "read_url", "browser_fetch",
-    "read_batch", "news", "search_jobs",
+    "read_batch", "crawl_site", "proxy_status", "news", "search_jobs",
 }
 
 # Only the HTTP boundary is replaced: the actual server factory, SDK request

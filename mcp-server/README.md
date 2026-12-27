@@ -39,11 +39,13 @@ change the running system.
 | `policy_search` | Policy/geopolitical search with source-library and domain-quality ranking |
 | `source_search` | Trace primary sources across curated institutions |
 | `source_institutions` | List curated source registry institutions |
-| `read_url` | Extract content from any URL using the kill chain |
+| `read_url` | Extract content from any URL (kill chain + Crawl4AI fallback via `engine=auto|fast|crawl4ai`) |
 | `browser_fetch` | Render a safe target URL in an ephemeral browser context and extract text/links |
-| `read_batch` | Batch extract content from up to 20 URLs concurrently |
+| `read_batch` | Batch URL extraction (max 20) with `engine=auto\|fast\|crawl4ai` |
 | `news` | Structured news search using enabled or explicitly selected SearXNG news engines |
 | `search_jobs` | Job board search with location and salary filters |
+| `crawl_site` | Depth-limited BFS/DFS crawl via Crawl4AI (`max_depth` 0-3, `max_pages` 1-30, optional `extraction_schema`; field selectors match descendants of `baseSelector`) |
+| `proxy_status` | Read-only outbound proxy config (no secrets) and optional backend availability |
 
 ## Prerequisites
 

@@ -224,13 +224,14 @@ def make_server(
             ),
             Tool(
                 name="read_url",
-                description="Extract readable content from any URL using the kill chain, including direct fetch, readability, UA rotation, browser render, Wayback, cache, adapters, PDF, and YouTube.",
+                description="Extract readable content from any URL. By default uses the fast kill chain and falls back to Crawl4AI (browser rendering + clean Markdown) when extraction fails or returns too little text. Pass engine='crawl4ai' to force Crawl4AI, or engine='fast' to disable fallback.",
                 inputSchema={
                     "type": "object",
                     "properties": {
                         "url": {"type": "string", "description": "URL to extract content from. Some sites (e.g. baike.baidu.com, login/paywall or WAF-protected pages) may reject automated access; if extraction fails, skip or pick another source URL instead of retrying the same URL."},
                         "max_chars": {"type": "integer", "description": "Maximum content length"},
                         "skip_cache": {"type": "boolean", "description": "Bypass content cache", "default": False},
+                        "engine": {"type": "string", "enum": ["auto", "fast", "crawl4ai"], "description": "Extraction backend: auto (default, kill-chain + Crawl4AI fallback), fast (kill-chain only), or crawl4ai (force Crawl4AI)", "default": "auto"},
                     },
                     "required": ["url"],
                 },
@@ -251,14 +252,42 @@ def make_server(
             ),
             Tool(
                 name="read_batch",
-                description="Batch extract content from multiple URLs concurrently (max 20).",
+                description="Batch extract content from multiple URLs concurrently (max 20). Supports auto/fallback to Crawl4AI, fast-only, or forcing Crawl4AI via engine.",
                 inputSchema={
                     "type": "object",
                     "properties": {
                         "urls": {"type": "array", "items": {"type": "string"}, "description": "List of URLs to extract (max 20)"},
                         "max_chars": {"type": "integer", "description": "Maximum chars per result"},
+                        "engine": {"type": "string", "enum": ["auto", "fast", "crawl4ai"], "description": "Extraction backend: auto (default, kill-chain + Crawl4AI fallback), fast (kill-chain only), or crawl4ai (force Crawl4AI)", "default": "auto"},
                     },
                     "required": ["urls"],
+                },
+            ),
+            Tool(
+                name="crawl_site",
+                description="Depth-limited crawl of a website starting from a public URL using Crawl4AI (BFS/DFS). Crawls up to max_pages pages within max_depth hops and returns clean Markdown per page, plus optional structured data extracted via a JsonCssExtractionStrategy schema.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "Starting public http(s) URL"},
+                        "max_depth": {"type": "integer", "minimum": 0, "maximum": 3, "default": 1, "description": "Maximum link hops from the start URL (0-3, default 1)"},
+                        "max_pages": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10, "description": "Maximum pages to crawl (1-30, default 10)"},
+                        "max_chars": {"type": "integer", "default": 4000, "description": "Maximum Markdown characters per page (default 4000)"},
+                        "include_external": {"type": "boolean", "default": False, "description": "Allow following links to external domains (default false)"},
+                        "css_selector": {"type": "string", "description": "Optional CSS selector restricting content extraction on each page"},
+                        "extraction_schema": {"type": "object", "description": "Optional structured extraction spec: {type?: 'JsonCssExtractionStrategy'|'JsonXPathExtractionStrategy', schema: {name, baseSelector, fields: [{name, selector, type: 'text'|'attribute', attribute?}]}}. IMPORTANT: fields are extracted from DESCENDANTS of baseSelector, so baseSelector must be a container (e.g. 'body', 'div', 'article') and field selector must be a NON-EMPTY child selector (e.g. 'h2', 'a' or '.title'). Empty selector or selector equal to baseSelector returns []. Example: {schema: {name: 'Links', baseSelector: 'body', fields: [{name: 'text', selector: 'a', type: 'text'}]}}"},
+                        "strategy": {"type": "string", "enum": ["bfs", "dfs"], "default": "bfs", "description": "Traversal strategy (bfs default)"},
+                        "page_timeout_ms": {"type": "integer", "default": 15000, "description": "Per-page browser timeout in ms (default 15000)"},
+                    },
+                    "required": ["url"],
+                },
+            ),
+            Tool(
+                name="proxy_status",
+                description="Read-only status of the server's outbound proxy configuration (enabled flag, channels, target hosts without credentials) and optional Crawl4AI / reranker availability. Useful for diagnosing slow or blocked fetches.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {},
                 },
             ),
             Tool(
@@ -366,7 +395,7 @@ def make_server(
 
                 elif name == "read_url":
                     params = {"url": arguments["url"]}
-                    _add_optional(params, arguments, "max_chars")
+                    _add_optional(params, arguments, "max_chars", "engine")
                     if arguments.get("skip_cache"):
                         params["skip_cache"] = "true"
                     r = await client.get("/read", params=params)
@@ -378,8 +407,21 @@ def make_server(
 
                 elif name == "read_batch":
                     body = {"urls": arguments["urls"]}
-                    _add_optional(body, arguments, "max_chars")
+                    _add_optional(body, arguments, "max_chars", "engine")
                     r = await client.post("/read/batch", json=body)
+
+                elif name == "crawl_site":
+                    body = {"url": arguments["url"]}
+                    _add_optional(
+                        body,
+                        arguments,
+                        "max_depth", "max_pages", "max_chars", "include_external",
+                        "css_selector", "extraction_schema", "strategy", "page_timeout_ms",
+                    )
+                    r = await client.post("/crawl/site", json=body)
+
+                elif name == "proxy_status":
+                    r = await client.get("/proxy/status")
 
                 elif name == "news":
                     params = {"q": arguments["query"], "count": arguments.get("count", 10)}

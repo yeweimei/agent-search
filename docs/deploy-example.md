@@ -368,7 +368,7 @@ Behavior and limits:
   applies to MCP immediately. Tool calls are forwarded to the local API with
   the caller's own token, so existing token limits and API behavior apply.
 - The endpoint is stateless (no MCP sessions are kept in the API process) and
-  exposes the same 16 tools as the stdio package (`search`, `read_url`,
+  exposes the same 18 tools as the stdio package (`search`, `read_url`,
   `browser_fetch`, `news`, `engines`, …).
 - Requests count toward the API rate limits (`RATE_LIMIT` per IP and
   `GLOBAL_RATE_LIMIT`); the forwarded loopback API call counts as well.

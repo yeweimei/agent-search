@@ -34,7 +34,7 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Literal
 from urllib.parse import urlparse
 
 import httpx
@@ -65,8 +65,12 @@ from app.custom_engines import (
 )
 from app import search_providers as _search_providers_mod
 from app.rerank import apply_rerank, is_rerank_available, recall_size_for
+from app.crawl_client import check_crawl4ai, crawl_pages, crawl_site, is_crawl4ai_configured
+from app.domain_trust import evaluate_trust
+from app.egress_config import public_egress_config
+from app.killchain import is_safe_url
 from app.models import (
-    AdaptReportRequest,
+    CrawlSiteRequest,    AdaptReportRequest,
     AdaptStatsResponse,
     BatchReadRequest,
     BatchReadResponse,
@@ -1797,19 +1801,69 @@ def _trust_info(trust) -> TrustInfo | None:
 # READ ENDPOINTS (Kill Chain)
 # =========================================================================
 
+def _read_auto_min_chars() -> int:
+    try:
+        return max(0, int(os.getenv("READ_AUTO_MIN_CHARS", "80")))
+    except (TypeError, ValueError):
+        return 80
+
+
+def _crawl_rec_to_read_response(
+    rec: dict,
+    strategy_name: str,
+    extra_tried: list[str] | None = None,
+) -> ReadResponse:
+    url = str(rec.get("url") or "")
+    fetched_url = str(rec.get("fetched_url") or url)
+    content = rec.get("content")
+    return ReadResponse(
+        url=url,
+        fetched_url=fetched_url,
+        derived_from=url if fetched_url and fetched_url != url else None,
+        content=content,
+        strategy=strategy_name,
+        chars=int(rec.get("chars") or 0),
+        cached=False,
+        strategies_tried=(extra_tried or []) + [strategy_name],
+        error=None if rec.get("success") else (rec.get("error") or "Crawl4AI extraction failed"),
+        success=bool(rec.get("success")),
+        trust=_trust_info(evaluate_trust(fetched_url, check_whois=False)) if fetched_url else None,
+        requested_trust=_trust_info(evaluate_trust(url, check_whois=False)) if url else None,
+    )
+
+
+async def _persist_read_response(resp: ReadResponse) -> None:
+    if content_cache and resp.content:
+        try:
+            if resp.success:
+                await content_cache.set(resp.url, resp.content, resp.strategy or "crawl4ai", fetched_url=resp.fetched_url or resp.url)
+        except Exception:
+            pass
+    if content_cache:
+        try:
+            await content_cache.log_fetch(
+                resp.url, resp.strategy, resp.success,
+                resp.chars, resp.strategies_tried, resp.error,
+            )
+        except Exception:
+            pass
+
+
 @app.get("/read", response_model=ReadResponse)
 async def read_url(
     url: str = Query(..., description="URL to extract content from"),
     max_chars: int | None = Query(None, description="Max content length"),
     skip_cache: bool = Query(False, description="Bypass content cache"),
+    engine: Literal["auto", "fast", "crawl4ai"] = Query("auto", description="Extraction backend: auto (kill chain with Crawl4AI fallback), fast (kill chain only), or crawl4ai"),
 ) -> ReadResponse:
-    """Extract readable content from a URL using the kill chain.
-
-    Tries escalating strategies: direct fetch, readability, UA rotation,
-    browser rendering, Wayback Machine, Google Cache, search-about, custom
-    adapters, PDF extraction, and YouTube transcripts.
-    """
+    """Extract readable content from a URL via kill chain and/or Crawl4AI."""
     assert http_client is not None
+    if engine == "crawl4ai":
+        recs = await crawl_pages([url], max_chars=max_chars)
+        resp = _crawl_rec_to_read_response(recs[0], "crawl4ai")
+        await _persist_read_response(resp)
+        return resp
+
     result = await kill_chain(
         http_client,
         url,
@@ -1819,14 +1873,16 @@ async def read_url(
         skip_cache=skip_cache,
     )
 
-    # Log the fetch
     if content_cache:
-        await content_cache.log_fetch(
-            result.url, result.strategy, result.success,
-            result.chars, result.strategies_tried, result.error,
-        )
+        try:
+            await content_cache.log_fetch(
+                result.url, result.strategy, result.success,
+                result.chars, result.strategies_tried, result.error,
+            )
+        except Exception:
+            pass
 
-    return ReadResponse(
+    base_resp = ReadResponse(
         url=result.url,
         fetched_url=result.fetched_url,
         derived_from=result.derived_from,
@@ -1840,6 +1896,15 @@ async def read_url(
         trust=_trust_info(result.trust),
         requested_trust=_trust_info(result.requested_trust),
     )
+    if engine == "auto" and is_crawl4ai_configured():
+        too_thin = not base_resp.success or (base_resp.chars or 0) < _read_auto_min_chars()
+        if too_thin:
+            recs = await crawl_pages([url], max_chars=max_chars)
+            fallback = _crawl_rec_to_read_response(recs[0], "crawl4ai-fallback", list(base_resp.strategies_tried or []))
+            if fallback.success:
+                await _persist_read_response(fallback)
+                return fallback
+    return base_resp
 
 
 @app.get("/providers/browser/fetch", response_model=BrowserFetchResponse)
@@ -1899,50 +1964,104 @@ async def browser_fetch(
 
 @app.post("/read/batch", response_model=BatchReadResponse)
 async def read_batch(body: BatchReadRequest) -> BatchReadResponse:
-    """Extract content from multiple URLs concurrently via kill chain."""
+    """Extract content from multiple URLs concurrently via kill chain / Crawl4AI."""
     assert http_client is not None
 
-    results = await kill_chain_batch(
-        http_client,
-        body.urls,
-        searxng_url=SEARXNG_URL,
-        content_cache=content_cache,
-        max_chars=body.max_chars,
-        max_concurrent=5,
-    )
+    if body.engine == "crawl4ai":
+        budget = min(60.0, max(20.0, float(len(body.urls)) * 3.0))
+        recs = await crawl_pages(body.urls, max_chars=body.max_chars, timeout_s=budget)
+        read_responses = [_crawl_rec_to_read_response(rec, "crawl4ai") for rec in recs]
+        for resp in read_responses:
+            await _persist_read_response(resp)
+    else:
+        results = await kill_chain_batch(
+            http_client,
+            body.urls,
+            searxng_url=SEARXNG_URL,
+            content_cache=content_cache,
+            max_chars=body.max_chars,
+            max_concurrent=5,
+        )
+        read_responses = [
+            ReadResponse(
+                url=r.url,
+                fetched_url=r.fetched_url,
+                derived_from=r.derived_from,
+                content=r.content,
+                strategy=r.strategy,
+                chars=r.chars,
+                cached=r.cached,
+                strategies_tried=r.strategies_tried,
+                error=r.error,
+                success=r.success,
+                trust=_trust_info(r.trust),
+                requested_trust=_trust_info(r.requested_trust),
+            )
+            for r in results
+        ]
+        if body.engine == "auto" and is_crawl4ai_configured():
+            min_chars = _read_auto_min_chars()
+            weak_indices = [i for i, r in enumerate(read_responses) if not r.success or (r.chars or 0) < min_chars]
+            if weak_indices:
+                weak_urls = [body.urls[i] for i in weak_indices]
+                budget = min(60.0, max(20.0, float(len(weak_urls)) * 3.0))
+                recs = await crawl_pages(weak_urls, max_chars=body.max_chars, timeout_s=budget)
+                for idx, rec in zip(weak_indices, recs):
+                    fallback = _crawl_rec_to_read_response(rec, "crawl4ai-fallback", list(read_responses[idx].strategies_tried or []))
+                    if fallback.success:
+                        read_responses[idx] = fallback
+                        await _persist_read_response(fallback)
 
-    # Log all fetches
-    if content_cache:
+    if content_cache and body.engine != "crawl4ai":
         for r in results:
             await content_cache.log_fetch(
                 r.url, r.strategy, r.success,
                 r.chars, r.strategies_tried, r.error,
             )
 
-    read_responses = [
-        ReadResponse(
-            url=r.url,
-            fetched_url=r.fetched_url,
-            derived_from=r.derived_from,
-            content=r.content,
-            strategy=r.strategy,
-            chars=r.chars,
-            cached=r.cached,
-            strategies_tried=r.strategies_tried,
-            error=r.error,
-            success=r.success,
-            trust=_trust_info(r.trust),
-            requested_trust=_trust_info(r.requested_trust),
-        )
-        for r in results
-    ]
-
     return BatchReadResponse(
         results=read_responses,
-        total=len(results),
-        successful=sum(1 for r in results if r.success),
-        failed=sum(1 for r in results if not r.success),
+        total=len(read_responses),
+        successful=sum(1 for r in read_responses if r.success),
+        failed=sum(1 for r in read_responses if not r.success),
     )
+
+
+@app.post("/crawl/site")
+async def crawl_site_endpoint(body: CrawlSiteRequest) -> dict:
+    """Depth-limited Crawl4AI crawl starting from a public URL."""
+    if not is_safe_url(body.url):
+        raise HTTPException(status_code=400, detail="Unsafe or non-public URL")
+    if not is_crawl4ai_configured():
+        raise HTTPException(status_code=503, detail="Crawl4AI service is not configured")
+    return await crawl_site(
+        body.url,
+        max_depth=body.max_depth,
+        max_pages=body.max_pages,
+        max_chars=body.max_chars,
+        include_external=body.include_external,
+        css_selector=body.css_selector,
+        extraction_schema=body.extraction_schema,
+        strategy=body.strategy,
+        page_timeout_ms=body.page_timeout_ms,
+    )
+
+
+@app.get("/proxy/status")
+async def proxy_status() -> dict:
+    """Read-only egress proxy status and optional backend availability (token auth).
+
+    Never exposes proxy passwords or API keys. Intended for remote agents via MCP
+    ``proxy_status`` to understand why fetches or searches may go direct/proxied.
+    """
+    cfg = public_egress_config(get_store().read_egress_config())
+    cfg.pop("username", None)
+    return {
+        "proxy": cfg,
+        "crawl4ai_configured": is_crawl4ai_configured(),
+        "rerank_configured": bool(os.getenv("RERANK_BASE_URL", "").strip()),
+        "rerank_default_enabled": is_rerank_available(None),
+    }
 
 
 # =========================================================================
@@ -2233,6 +2352,10 @@ async def _readiness_status() -> HealthResponse:
     upstream_meta = _upstream_metadata(upstream)
     status = "healthy" if searxng_ok else "degraded"
 
+    try:
+        c4 = await check_crawl4ai()
+    except Exception:
+        c4 = {"available": False, "status": "unreachable"}
     return HealthResponse(
         status=status,
         searxng_available=searxng_ok,
@@ -2240,6 +2363,8 @@ async def _readiness_status() -> HealthResponse:
         search_available=searxng_ok,
         version=VERSION,
         network_route=NETWORK_ROUTE,
+        crawl4ai_available=bool(c4.get("available")),
+        crawl4ai_status=str(c4.get("status") or "unknown"),
         **upstream_meta,
     )
 
