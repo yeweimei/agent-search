@@ -846,7 +846,7 @@ class KillChainResult:
         return self.content is not None
 
 
-async def kill_chain(
+async def _kill_chain_impl(
     client: httpx.AsyncClient,
     url: str,
     searxng_url: str = "http://searxng:8080",
@@ -1087,6 +1087,41 @@ async def kill_chain(
         trust=requested_trust,
         requested_trust=requested_trust,
     )
+
+
+async def kill_chain(
+    client: httpx.AsyncClient,
+    url: str,
+    searxng_url: str = "http://searxng:8080",
+    content_cache: Optional[ContentCache] = None,
+    max_chars: Optional[int] = None,
+    skip_cache: bool = False,
+) -> KillChainResult:
+    """Hard wall-clock bounded entry point around the strategy waterfall."""
+    try:
+        timeout_s = float(os.getenv("KILLCHAIN_PER_URL_TIMEOUT", "15"))
+    except (TypeError, ValueError):
+        timeout_s = 15.0
+    timeout_s = min(max(timeout_s, 1.0), 180.0)
+    try:
+        return await asyncio.wait_for(
+            _kill_chain_impl(
+                client=client,
+                url=url,
+                searxng_url=searxng_url,
+                content_cache=content_cache,
+                max_chars=max_chars,
+                skip_cache=skip_cache,
+            ),
+            timeout=timeout_s,
+        )
+    except asyncio.TimeoutError:
+        logger.info("Kill chain timed out after %.1fs for %s", timeout_s, _safe_log_value(_hostname(url)))
+        return KillChainResult(
+            url=url, content=None, strategy=None, chars=0,
+            cached=False, strategies_tried=["wall-clock-timeout"],
+            error=f"Extraction timed out after {timeout_s:.0f}s; skip this slow/blocked URL",
+        )
 
 
 async def kill_chain_batch(

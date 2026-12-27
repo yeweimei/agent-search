@@ -632,6 +632,8 @@ Environment variables (set in `docker-compose.yml` or `.env`):
 | `BAIDU_DIRECT_MIN_INTERVAL` | `4.0` | Minimum seconds between outbound Baidu direct requests (cookie warmup and search calls alike) |
 | `BAIDU_DIRECT_COOLDOWN` | `900` | Seconds to pause Baidu direct queries after repeated anti-bot CAPTCHA responses |
 | `BAIDU_DIRECT_TIMEOUT` | `8.0` | Per-request timeout (seconds) for Baidu direct HTTP calls |
+| `KILLCHAIN_PER_URL_TIMEOUT` | `15` | Hard wall-clock timeout (seconds) per URL across the whole extraction strategy chain |
+| `FETCH_ATTACH_TIMEOUT` | `20` | Max seconds `fetch=true` spends attaching content; partial extracted content is returned on timeout |
 
 ## Limitations and security notes
 

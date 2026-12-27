@@ -5,6 +5,12 @@ release. Use semantic version tags such as `v2.0.1`.
 
 ## Unreleased
 
+- Added a hard per-URL wall-clock timeout for extraction (`KILLCHAIN_PER_URL_TIMEOUT`,
+  default 15s, applied across `read_url`, `read_batch`, and kill-chain batches) and
+  an overall content-attachment budget for `fetch=true` (`FETCH_ATTACH_TIMEOUT`,
+  default 20s) that returns partial extracted content instead of letting one
+  slow/blocked URL (e.g. Cloudflare-challenged domains) stall a search for 50-180s.
+
 - Fixed agent-facing search failures in direct/no-proxy mode: `/news` now falls
   back to the enabled general pool instead of returning 503 when all dedicated
   news engines are disabled; strategy `provider` packs and the browser-discovery

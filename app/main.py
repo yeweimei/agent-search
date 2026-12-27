@@ -1076,20 +1076,46 @@ async def _attach_content(results: list[SearchResult]) -> None:
     if not results:
         return
     assert http_client is not None
-    kc_results = await kill_chain_batch(
-        http_client,
-        [r.url for r in results],
-        searxng_url=SEARXNG_URL,
-        content_cache=content_cache,
-        max_concurrent=5,
-    )
-    for result, kc in zip(results, kc_results):
-        result.content = kc.content
-        if content_cache:
-            await content_cache.log_fetch(
-                kc.url, kc.strategy, kc.success, kc.chars,
-                kc.strategies_tried, kc.error,
-            )
+    try:
+        attach_timeout = float(os.getenv("FETCH_ATTACH_TIMEOUT", "20"))
+    except (TypeError, ValueError):
+        attach_timeout = 20.0
+    attach_timeout = min(max(attach_timeout, 2.0), 120.0)
+
+    async def _fetch_one(index: int, target_url: str):
+        kc = await kill_chain(
+            http_client,
+            target_url,
+            searxng_url=SEARXNG_URL,
+            content_cache=content_cache,
+            max_chars=None,
+            skip_cache=False,
+        )
+        return index, kc
+
+    tasks = [asyncio.create_task(_fetch_one(i, r.url)) for i, r in enumerate(results)]
+    done, pending = await asyncio.wait(tasks, timeout=attach_timeout)
+    for task in done:
+        if task.cancelled():
+            continue
+        try:
+            idx, kc = task.result()
+        except Exception:
+            continue
+        results[idx].content = kc.content
+        if content_cache and kc.content:
+            try:
+                await content_cache.log_fetch(
+                    kc.url, kc.strategy, True, kc.chars,
+                    kc.strategies_tried, kc.error,
+                )
+            except Exception:
+                pass
+    # Cancel slow stragglers instead of failing the whole search.
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def _search_strategy_impl(
