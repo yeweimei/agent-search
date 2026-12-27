@@ -40,6 +40,8 @@ class SearchMeta(BaseModel):
         default_factory=lambda: os.getenv("NETWORK_ROUTE", "direct"),
         description="Deployment egress route: direct or tor",
     )
+    reranked: bool = Field(False, description="Whether the optional reranker reordered this response")
+    rerank_time_ms: float = Field(0.0, description="Time spent in the optional reranker")
 
 
 class SearchResponse(BaseModel):
