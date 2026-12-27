@@ -19,7 +19,7 @@ class QueryDatabase:
     def __init__(self, db_path: str | None = None):
         data_dir = Path(os.getenv("DATA_DIR", "data"))
         self.db_path = db_path or str(data_dir / "query_log.db")
-        self.timeout = float(os.getenv("SQLITE_TIMEOUT", "1.0"))
+        self.timeout = float(os.getenv("SQLITE_TIMEOUT", "5.0"))
         self.disabled = False
         self._ensure_data_dir()
         self._init_db()
@@ -83,8 +83,8 @@ class QueryDatabase:
         except sqlite3.OperationalError as exc:
             if "readonly" in str(exc).lower():
                 self.disabled = True
-                return
-            raise
+            # Query analytics must never turn a search into a 500.
+            return
     
     async def get_stats(self) -> Dict:
         """Get query statistics."""

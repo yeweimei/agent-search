@@ -61,6 +61,20 @@ def validate_transport(base_url: str, token: str | None, *, allow_insecure_http:
     return normalized
 
 
+def _build_search_params(arguments: dict | None, default_count: int = 10) -> dict:
+    """Build /search query params; explicit engines take precedence over mode."""
+    args = arguments or {}
+    params: dict = {"q": args["query"], "count": args.get("count", default_count)}
+    for name in ("engines", "domain", "exclude_domains"):
+        if args.get(name):
+            params[name] = args[name]
+    if args.get("mode") and not params.get("engines"):
+        params["mode"] = args["mode"]
+    if args.get("fetch"):
+        params["fetch"] = "true"
+    return params
+
+
 def make_server(
     base_url: str,
     token: str | None = None,
@@ -115,8 +129,8 @@ def make_server(
                     "properties": {
                         "query": {"type": "string", "description": "Search query"},
                         "count": {"type": "integer", "description": "Number of results (default 10)", "default": 10},
-                        "engines": {"type": "string", "description": "Comma-separated engine names"},
-                        "mode": {"type": "string", "description": "Named strategy: general, browser, code, academic, news, private, reference, or community"},
+                        "engines": {"type": "string", "description": "Comma-separated engine names (e.g. bing,baidu-direct,quark). Takes precedence over mode."},
+                        "mode": {"type": "string", "description": "Named strategy: general, browser, code, academic, news, private, reference, or community. Omit when specifying engines."},
                         "domain": {"type": "string", "description": "Restrict results to this domain"},
                         "exclude_domains": {"type": "string", "description": "Comma-separated domains to exclude"},
                         "fetch": {"type": "boolean", "description": "Also extract page content from top results", "default": False},
@@ -208,7 +222,7 @@ def make_server(
                 inputSchema={
                     "type": "object",
                     "properties": {
-                        "url": {"type": "string", "description": "URL to extract content from"},
+                        "url": {"type": "string", "description": "URL to extract content from. Some sites (e.g. baike.baidu.com, login/paywall or WAF-protected pages) may reject automated access; if extraction fails, skip or pick another source URL instead of retrying the same URL."},
                         "max_chars": {"type": "integer", "description": "Maximum content length"},
                         "skip_cache": {"type": "boolean", "description": "Bypass content cache", "default": False},
                     },
@@ -302,10 +316,7 @@ def make_server(
                     r = await client.get("/providers/health")
 
                 elif name == "search":
-                    params = {"q": arguments["query"], "count": arguments.get("count", 10)}
-                    _add_optional(params, arguments, "engines", "mode", "domain", "exclude_domains")
-                    if arguments.get("fetch"):
-                        params["fetch"] = "true"
+                    params = _build_search_params(arguments)
                     r = await client.get("/search", params=params)
 
                 elif name == "search_strategy":
@@ -320,8 +331,7 @@ def make_server(
                     r = await client.get("/search/strategy", params=params)
 
                 elif name == "search_extract":
-                    params = {"q": arguments["query"], "count": arguments.get("count", 5)}
-                    _add_optional(params, arguments, "engines", "mode")
+                    params = _build_search_params(arguments, default_count=5)
                     r = await client.get("/search/extract", params=params)
 
                 elif name == "deep_search":

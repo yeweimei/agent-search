@@ -5,6 +5,22 @@ release. Use semantic version tags such as `v2.0.1`.
 
 ## Unreleased
 
+- Fixed agent-facing search failures in direct/no-proxy mode: `/news` now falls
+  back to the enabled general pool instead of returning 503 when all dedicated
+  news engines are disabled; strategy `provider` packs and the browser-discovery
+  source list now respect AgentSearch engine disables, and `general` mode merges
+  enabled general SearXNG engines into its first pack (avoiding ~50s serial
+  fallbacks through disabled/unreachable providers); bare `_query_searxng` calls
+  (`deep_search`, `policy_search`) also apply the default general pool filter.
+- Eliminated `/search?fetch=true` HTTP 500s caused by SQLite `database is locked`:
+  content cache and query log connections use bounded busy timeouts (default 10s
+  / 5s) and degrade cache/analytics writes to best-effort.
+- Replaced redundant multi-UA plain-httpx retries in the kill chain's `ua-rotate`
+  step with a single cookie-warmup `curl_cffi` Chrome-impersonated fetch.
+- Hosted and stdio MCP `search`/`search_extract` tools now prioritize `engines`
+  when both `engines` and `mode` are supplied (documented in the tool schemas)
+  instead of surfacing a 400 error to agents.
+
 - Added two optional AgentSearch-native engines for direct/no-proxy regions:
   `baidu-direct` (Baidu HTML via `curl_cffi` TLS impersonation, cookie warmup,
   strict minimum-interval throttling, and a circuit breaker with automatic

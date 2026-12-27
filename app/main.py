@@ -63,6 +63,7 @@ from app.custom_engines import (
     CUSTOM_ENGINE_SPECS,
     query_custom_engine,
 )
+from app import search_providers as _search_providers_mod
 from app.models import (
     AdaptReportRequest,
     AdaptStatsResponse,
@@ -391,6 +392,20 @@ def _provider_pack(provider: str, label: str | None = None) -> SearchStrategyPac
     return SearchStrategyPack(source="provider", provider=provider, label=label or provider)
 
 
+_PROVIDER_PREF_KEYS: dict[str, set[str]] = {
+    "wikipedia": {"wikipedia"},
+    "wikidata": {"wikidata"},
+    "hackernews": {"hackernews"},
+    "github": {"github"},
+    "mdn": {"mdn"},
+    "docker_hub": {"docker hub"},
+    "pypi": {"pypi"},
+    "arxiv": {"arxiv"},
+    "crossref": {"crossref"},
+    "openalex": {"openalex"},
+    "semantic_scholar": {"semantic scholar"},
+}
+
 SEARCH_STRATEGY_MODES: dict[str, tuple[SearchStrategyPack, ...]] = {
     "general": (
         _searxng_pack("duckduckgo", "brave", "bing"),
@@ -664,6 +679,11 @@ def _disabled_engine_keys() -> set[str]:
         return set()
 
 
+_search_providers_mod.browser_source_filter = (
+    lambda source: _engine_key(str(source)) not in _disabled_engine_keys()
+)
+
+
 def _split_engine_list(value: str) -> list[str]:
     return [engine.strip() for engine in value.split(",") if engine.strip()]
 
@@ -881,6 +901,13 @@ async def _query_searxng(
     timeout: float | None = None,
 ) -> SearxngQueryResponse:
     """Route a query to SearXNG and/or selected AgentSearch-native custom engines."""
+    if not engines and categories is None:
+        # Ensure secondary endpoints (deep_search, policy_search, etc.) also
+        # respect AgentSearch engine disables rather than hitting all native
+        # SearXNG default-category engines.
+        default_selection = await _default_search_engine_selection()
+        if default_selection is not None:
+            engines = default_selection.value
     custom_names, remaining = _split_custom_engine_param(engines)
     if not custom_names:
         return await _query_searxng_remote(
@@ -1114,6 +1141,25 @@ async def _search_strategy_impl(
                 catalog_error = exc
         if pack.source == "searxng" and engine_selection is None and catalog_error is None:
             continue
+        if normalized_mode == "general" and engine_selection is not None:
+            # Merge remaining enabled general engines (e.g. yandex) into the first
+            # pack so disabled duckduckgo/brave do not force a narrow fallback chain.
+            default_general = await _default_search_engine_selection()
+            if default_general is not None:
+                merged_names = list(dict.fromkeys(
+                    engine_selection.value.split(",") + [d.name for d in default_general.engines]
+                ))
+                merged_desc = list(engine_selection.engines)
+                have_names = {d.name for d in merged_desc}
+                for d in default_general.engines:
+                    if d.name not in have_names:
+                        merged_desc.append(d)
+                        have_names.add(d.name)
+                engine_selection = EngineSelection(value=",".join(merged_names), engines=merged_desc)
+        if pack.source == "provider" and pack.provider in _PROVIDER_PREF_KEYS:
+            if not (_PROVIDER_PREF_KEYS[pack.provider] - _disabled_engine_keys()):
+                # Respect engine disables for direct provider adapters too.
+                continue
         query_text = q
         if domain and (pack.source == "searxng" or pack.provider == "browser"):
             include_domain = _normalize_domain_filter(domain)
@@ -1847,10 +1893,16 @@ async def news(
             for name in NEWS_ENGINES.split(",")
             if name.strip() and _engine_key(name) not in disabled
         ]
-        if not names:
-            raise HTTPException(status_code=503, detail="No news search engines are enabled")
-        news_engines = ",".join(names)
+        if names:
+            news_engines = ",".join(names)
+        else:
+            # All dedicated news engines disabled: query enabled general pool
+            # directly in one pass (avoids probing disabled news engines first).
+            default_direct = await _default_search_engine_selection()
+            if default_direct is not None:
+                news_engines = default_direct.value
 
+    upstream_responses: list[SearxngQueryResponse] = []
     try:
         # A category would add its other engines in SearXNG, overriding the
         # caller's explicit source choice and our bounded default pack.
@@ -1860,6 +1912,25 @@ async def news(
         raise HTTPException(status_code=502, detail=f"SearXNG error: {e}")
 
     _record_searxng_attempt(news_engines, upstream)
+    upstream_responses.append(upstream)
+
+    # If dedicated news engines are disabled/unavailable (direct no-proxy
+    # regions) or yield nothing, fall back to the enabled general pool rather
+    # than returning a hard 503 to the caller.
+    if not upstream.results and not engines:
+        default_general = await _default_search_engine_selection()
+        fallback_engines = default_general.value if default_general is not None else None
+        if news_engines and fallback_engines == news_engines:
+            fallback_engines = None  # Already queried (or default empty).
+        try:
+            fallback_up = await _query_searxng(q, count * 3, engines=fallback_engines)
+            upstream_responses.append(fallback_up)
+            upstream = SearxngQueryResponse(
+                results=list(upstream.results) + list(fallback_up.results),
+                response_time_ms=round((time.time() - start) * 1000, 1),
+            )
+        except httpx.HTTPError:
+            pass
 
     # Deduplicate and build news results
     seen_urls: set[str] = set()
@@ -1911,7 +1982,7 @@ async def news(
             engines_used=engines_used,
             cached=False,
             response_time_ms=elapsed,
-            **_upstream_metadata(upstream),
+            **_upstream_metadata(*upstream_responses),
         ),
     )
 

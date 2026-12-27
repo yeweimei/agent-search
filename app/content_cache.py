@@ -57,12 +57,18 @@ class ContentCache:
     def __init__(self, db_path: str | None = None):
         data_dir = Path(os.getenv("DATA_DIR", "data"))
         self.db_path = db_path or str(data_dir / "content_cache.db")
+        self.timeout = float(os.getenv("CONTENT_CACHE_SQLITE_TIMEOUT", "10.0"))
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
         self._stats = {"hits": 0, "misses": 0, "sets": 0, "evictions": 0}
 
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=self.timeout)
+        conn.execute(f"PRAGMA busy_timeout = {int(self.timeout * 1000)}")
+        return conn
+
     def _init_db(self):
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS content_cache (
                     url_hash TEXT PRIMARY KEY,
@@ -108,7 +114,7 @@ class ContentCache:
         h = self._url_hash(url)
         now = time.time()
         def _get():
-            with sqlite3.connect(self.db_path, timeout=1.0) as conn:
+            with self._connect() as conn:
                 return conn.execute(
                     """
                     SELECT content, strategy, fetched_url, derived_from
@@ -118,7 +124,11 @@ class ContentCache:
                     (h, now),
                 ).fetchone()
 
-        row = await asyncio.to_thread(_get)
+        try:
+            row = await asyncio.to_thread(_get)
+        except sqlite3.Error as exc:
+            logger.debug("Content cache get skipped (%s): %s", type(exc).__name__, exc)
+            row = None
         result = None if not row else CachedContent(
             content=row[0],
             strategy=row[1],
@@ -146,7 +156,7 @@ class ContentCache:
         h = self._url_hash(url)
         now = time.time()
         def _set():
-            with sqlite3.connect(self.db_path, timeout=1.0) as conn:
+            with self._connect() as conn:
                 conn.execute("""
                     INSERT OR REPLACE INTO content_cache
                     (url_hash, url, content, strategy, chars, created_at, expires_at,
@@ -158,8 +168,11 @@ class ContentCache:
                 ))
                 conn.commit()
 
-        await asyncio.to_thread(_set)
-        self._stats["sets"] += 1
+        try:
+            await asyncio.to_thread(_set)
+            self._stats["sets"] += 1
+        except sqlite3.Error as exc:
+            logger.debug("Content cache set skipped (%s): %s", type(exc).__name__, exc)
 
     async def log_fetch(
         self,
@@ -175,7 +188,7 @@ class ContentCache:
         domain = urlparse(url).netloc
 
         def _log():
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connect() as conn:
                 conn.execute("""
                     INSERT INTO fetch_log
                     (url, domain, strategy, success, chars, strategies_tried, error, timestamp)
@@ -187,8 +200,10 @@ class ContentCache:
                 ))
                 conn.commit()
 
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, _log)
+        try:
+            await asyncio.to_thread(_log)
+        except sqlite3.Error as exc:
+            logger.debug("Fetch log write skipped (%s): %s", type(exc).__name__, exc)
 
     async def get_stats(self) -> dict:
         """Get cache and fetch statistics."""

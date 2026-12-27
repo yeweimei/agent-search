@@ -609,6 +609,9 @@ class SemanticScholarProvider(SearchProvider):
         return results
 
 
+browser_source_filter = None
+
+
 def browser_discovery_available() -> bool:
     return (bool(os.getenv("BROWSER_SERVICE_URL", "").strip())
             and os.getenv("BROWSER_DISCOVERY_ENABLED", "1").lower() not in {"0", "false", "no", "off"})
@@ -658,6 +661,8 @@ class BrowserDiscoveryProvider(SearchProvider):
         rows, errors, attempts = [], [], []
         seen = set()
         for provider in ("duckduckgo", "bing"):
+            if browser_source_filter is not None and not browser_source_filter(provider):
+                continue
             began = time.monotonic()
             provider_rows = []
             error, reason = None, None

@@ -37,6 +37,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -476,12 +477,57 @@ async def strategy_readability(client: httpx.AsyncClient, url: str) -> Optional[
 
 
 async def strategy_ua_rotation(client: httpx.AsyncClient, url: str) -> Optional[FetchedContent]:
-    """Strategy 3: Try all user agents."""
-    for i in range(1, len(USER_AGENTS)):  # Skip 0, already tried
-        result = await strategy_direct(client, url, ua_index=i)
-        if result:
-            return result
-    return None
+    """Strategy 3: Cookie warmup + Chrome TLS fingerprint impersonation.
+
+    Repeating identical plain-httpx requests with only the User-Agent header
+    changed never gets past IP/TLS-fingerprint anti-bot blocks and multiplies
+    WAF rate counters.  A single impersonated session with origin cookie
+    warmup is both faster and materially more likely to succeed.
+    """
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}/"
+
+    def _fetch() -> Optional[FetchedContent]:
+        try:
+            from curl_cffi import requests as creq
+        except Exception:
+            return None
+        session = creq.Session(impersonate="chrome131", trust_env=False, proxies={})
+        try:
+            parts = (parsed.hostname or "").split(".")
+            candidates = [origin]
+            if len(parts) >= 3:
+                # Subdomains such as wenku.baidu.com share BAIDUID cookies
+                # scoped to .baidu.com; warming the subdomain alone misses them.
+                candidates.append(f"{parsed.scheme}://www.{parts[-2]}.{parts[-1]}/")
+            referer = origin
+            for home in candidates:
+                try:
+                    r0 = session.get(home, timeout=8.0)
+                    if r0.status_code == 200:
+                        referer = home
+                except Exception:
+                    pass
+            resp = session.get(
+                url,
+                headers={"Referer": referer},
+                timeout=FETCH_TIMEOUT,
+            )
+            if resp.status_code == 200 and resp.text:
+                text = clean_html(resp.text)
+                if text and not is_paywalled(text):
+                    return FetchedContent(text, str(resp.url or url))
+            return None
+        finally:
+            try:
+                session.close()
+            except Exception:
+                pass
+
+    try:
+        return await asyncio.to_thread(_fetch)
+    except Exception:
+        return None
 
 
 async def strategy_wayback(client: httpx.AsyncClient, url: str) -> Optional[FetchedContent]:
@@ -970,7 +1016,12 @@ async def kill_chain(
         ("adapter-parse", lambda: strategy_adapter(url, "parse_error")),
     ])
 
+    budget_s = float(os.getenv("KILLCHAIN_BUDGET_SECONDS", "30"))
+    chain_start = time.monotonic()
     for name, strategy_fn in web_strategies:
+        if name in ("wayback", "google-cache") and time.monotonic() - chain_start > budget_s:
+            logger.debug("Kill-chain budget exceeded; skipping slow tail strategy %s", name)
+            continue
         strategies_tried.append(name)
         try:
             fetched = await strategy_fn()
