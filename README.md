@@ -687,3 +687,7 @@ Issues and PRs welcome. If you're building an agent that needs search, this is f
 ## License
 
 The root AgentSearch API, SDK, Docker stack, and docs are MIT licensed. The MCP server under `mcp-server/` is AGPL-3.0 licensed; see [mcp-server/LICENSE](mcp-server/LICENSE).
+
+### Optional local reranker
+
+Set `RERANK_BASE_URL` (e.g. `http://192.168.3.246:7000/v1`), optional `RERANK_API_KEY` and `RERANK_MODEL`, and `RERANK_DEFAULT=1` to enable a local reranker for search requests. Both `/v1/rerank` (OpenAI/Jina shape) and llama.cpp `/rerank` are supported. Requests run with `trust_env=False` (never routed through the proxy), and `rerank=true` or `rerank=false` on `/search` / `search` MCP tool overrides `RERANK_DEFAULT` per call. When enabled, candidates are expanded to `RERANK_RECALL_SIZE` (default `max(4*count, 20)`, max 80), reranked before `fetch=true` content extraction, and automatically fall back to heuristic order if the reranker is unreachable within `RERANK_TIMEOUT` (default 5s).

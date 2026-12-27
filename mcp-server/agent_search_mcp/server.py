@@ -72,6 +72,10 @@ def _build_search_params(arguments: dict | None, default_count: int = 10) -> dic
         params["mode"] = args["mode"]
     if args.get("fetch"):
         params["fetch"] = "true"
+    if args.get("rerank") is True:
+        params["rerank"] = "true"
+    elif args.get("rerank") is False:
+        params["rerank"] = "false"
     return params
 
 
@@ -134,6 +138,7 @@ def make_server(
                         "domain": {"type": "string", "description": "Restrict results to this domain"},
                         "exclude_domains": {"type": "string", "description": "Comma-separated domains to exclude"},
                         "fetch": {"type": "boolean", "description": "Also extract page content from top results", "default": False},
+                        "rerank": {"type": "boolean", "description": "Use the server's local reranker model on an expanded candidate pool (omit to use server default)"},
                     },
                     "required": ["query"],
                 },
@@ -150,6 +155,7 @@ def make_server(
                         "domain": {"type": "string", "description": "Restrict results to this domain"},
                         "exclude_domains": {"type": "string", "description": "Comma-separated domains to exclude"},
                         "fetch": {"type": "boolean", "description": "Also extract page content from top results", "default": False},
+                        "rerank": {"type": "boolean", "description": "Use the server's local reranker model on an expanded candidate pool (omit to use server default)"},
                     },
                     "required": ["query"],
                 },
@@ -328,6 +334,10 @@ def make_server(
                     _add_optional(params, arguments, "domain", "exclude_domains")
                     if arguments.get("fetch"):
                         params["fetch"] = "true"
+                    if arguments.get("rerank") is True:
+                        params["rerank"] = "true"
+                    elif arguments.get("rerank") is False:
+                        params["rerank"] = "false"
                     r = await client.get("/search/strategy", params=params)
 
                 elif name == "search_extract":

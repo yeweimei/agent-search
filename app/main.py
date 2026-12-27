@@ -64,6 +64,7 @@ from app.custom_engines import (
     query_custom_engine,
 )
 from app import search_providers as _search_providers_mod
+from app.rerank import apply_rerank, is_rerank_available, recall_size_for
 from app.models import (
     AdaptReportRequest,
     AdaptStatsResponse,
@@ -1156,6 +1157,7 @@ async def _search_strategy_impl(
     domain: str | None = None,
     exclude_domains: str | None = None,
     fetch: bool = False,
+    rerank: bool | None = None,
 ) -> SearchResponse:
     """Run a named strategy without silently falling through to default engines."""
     start = time.time()
@@ -1168,7 +1170,7 @@ async def _search_strategy_impl(
     normalized_mode = _normalize_search_mode(mode)
     cache_domain = domain or ""
     cache_exclude_domains = exclude_domains or ""
-    cache_engines = f"mode:{normalized_mode}"
+    cache_engines = f"mode:{normalized_mode}" + ("|rr=1" if is_rerank_available(rerank) else "")
     cached_resp = cache.get(q, cache_engines, count, cache_domain, cache_exclude_domains, fetch)
     if cached_resp is not None:
         cached_resp.meta.cached = True
@@ -1334,8 +1336,12 @@ async def _search_strategy_impl(
     preferred_keys = {_result_key(r) for r in preferred}
     remaining = [r for r in ranked_results if _result_key(r) not in preferred_keys]
     groups = [[r for r in group if _result_key(r) not in preferred_keys] for group in coverage_groups]
-    results = (ranked_results[:count] if normalized_mode == "academic" else
-               preferred + _ensure_strategy_coverage(remaining, groups, count - len(preferred)))
+    did_rerank, rerank_ms = False, 0.0
+    if is_rerank_available(rerank):
+        results, did_rerank, rerank_ms = await apply_rerank(q, ranked_results, count, rerank)
+    else:
+        results = (ranked_results[:count] if normalized_mode == "academic" else
+                   preferred + _ensure_strategy_coverage(remaining, groups, count - len(preferred)))
     _renumber_results(results)
 
     if fetch:
@@ -1358,6 +1364,8 @@ async def _search_strategy_impl(
             mode=normalized_mode,
             engine_attempts=engine_attempts,
             fallback_reason=fallback_reason,
+            reranked=did_rerank,
+            rerank_time_ms=rerank_ms,
             **_upstream_metadata(*upstream_responses),
         ),
     )
@@ -1381,6 +1389,7 @@ async def search(
     domain: str | None = Query(None, description="Filter results to this domain"),
     exclude_domains: str | None = Query(None, description="Comma-separated domains to exclude"),
     fetch: bool = Query(False, description="Fetch page content via kill chain"),
+    rerank: bool | None = Query(None, description="Use local reranker on an expanded candidate pool (default: server RERANK_DEFAULT)"),
 ) -> SearchResponse:
     """Search the web and return deduplicated, scored results."""
     start = time.time()
@@ -1395,6 +1404,7 @@ async def search(
             domain=domain,
             exclude_domains=exclude_domains,
             fetch=fetch,
+            rerank=rerank,
         )
 
     if not q or not q.strip():
@@ -1408,7 +1418,10 @@ async def search(
     resolved_engines = engine_selection.value if engine_selection else ""
     cache_domain = domain or ""
     cache_exclude_domains = exclude_domains or ""
-    cached_resp = cache.get(q, resolved_engines, count, cache_domain, cache_exclude_domains, fetch)
+    want_rerank = is_rerank_available(rerank)
+    cache_key_engines = f"{resolved_engines}|rr=1" if want_rerank else resolved_engines
+    target_count = recall_size_for(count, rerank)
+    cached_resp = cache.get(q, cache_key_engines, count, cache_domain, cache_exclude_domains, fetch)
     if cached_resp is not None:
         cached_resp.meta.cached = True
         cached_resp.meta.response_time_ms = round((time.time() - start) * 1000, 1)
@@ -1433,7 +1446,7 @@ async def search(
     _record_searxng_attempt(resolved_engines or "default", upstream)
 
     results = deduplicate_with_scoring(upstream.results, query=q)
-    results = _filter_search_results(results, domain=domain, exclude_domains=exclude_domains)[:count]
+    results = _filter_search_results(results, domain=domain, exclude_domains=exclude_domains)[:target_count]
     upstream_responses = [upstream]
     browser_attempts = []
     fallback_reason = None
@@ -1449,11 +1462,16 @@ async def search(
                              "raw_results": len(browser.results), "upstream_status": browser.upstream_status,
                              "upstream_errors": browser.upstream_errors, "browser_attempts": browser.attempts}]
         results = _filter_search_results(deduplicate_with_scoring(upstream.results + browser.results, query=q),
-                                         domain=domain, exclude_domains=exclude_domains)[:count]
+                                         domain=domain, exclude_domains=exclude_domains)[:target_count]
     if searx_error and not results:
         raise HTTPException(status_code=502, detail={"message": "Search and browser discovery failed",
                                                      "upstream_errors": _upstream_metadata(*upstream_responses)["upstream_errors"],
                                                      "engine_attempts": browser_attempts})
+
+    did_rerank, rerank_ms = False, 0.0
+    if want_rerank:
+        results, did_rerank, rerank_ms = await apply_rerank(q, results, count, rerank)
+        _renumber_results(results)
 
     # Fetch content via kill chain if requested
     if fetch and results:
@@ -1475,12 +1493,14 @@ async def search(
             queries_used=[query_text] if query_text != q else None,
             engine_attempts=browser_attempts,
             fallback_reason=fallback_reason,
+            reranked=did_rerank,
+            rerank_time_ms=rerank_ms,
             **_upstream_metadata(*upstream_responses),
         ),
     )
 
     if response.results or response.meta.upstream_status == "ok":
-        cache.set(q, resolved_engines, count, response, cache_domain, cache_exclude_domains, fetch)
+        cache.set(q, cache_key_engines, count, response, cache_domain, cache_exclude_domains, fetch)
     return response
 
 
@@ -1492,6 +1512,7 @@ async def search_strategy(
     domain: str | None = Query(None, description="Filter results to this domain"),
     exclude_domains: str | None = Query(None, description="Comma-separated domains to exclude"),
     fetch: bool = Query(False, description="Fetch page content via kill chain"),
+    rerank: bool | None = Query(None, description="Use local reranker on an expanded candidate pool"),
 ) -> SearchResponse:
     """Search using a named strategy with visible engine-pack attempts."""
     return await _search_strategy_impl(
@@ -1501,6 +1522,7 @@ async def search_strategy(
         domain=domain,
         exclude_domains=exclude_domains,
         fetch=fetch,
+        rerank=rerank,
     )
 
 
@@ -1510,9 +1532,10 @@ async def search_extract(
     count: int = Query(5, ge=1, le=20, description="Number of results"),
     engines: str | None = Query(None, description="Comma-separated engine names"),
     mode: str | None = Query(None, description="Named strategy: general, browser, code, academic, news, private, reference, or community"),
+    rerank: bool | None = Query(None, description="Use local reranker on an expanded candidate pool"),
 ) -> SearchResponse:
     """Search and extract content from top results via kill chain."""
-    return await search(q=q, count=count, engines=engines, mode=mode, domain=None, exclude_domains=None, fetch=True)
+    return await search(q=q, count=count, engines=engines, mode=mode, domain=None, exclude_domains=None, fetch=True, rerank=rerank)
 
 
 @app.get("/search/deep", response_model=SearchResponse)
