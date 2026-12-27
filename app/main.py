@@ -59,6 +59,7 @@ from app.source_tracer import trace_sources, get_institution_registry
 from app.database import query_db
 from app.search_providers import browser_discovery_available, provider_by_name, providers_catalog
 from app.custom_engines import (
+    AUTO_POOL_CUSTOM_ENGINES,
     CUSTOM_ENGINE_NAMES,
     CUSTOM_ENGINE_SPECS,
     query_custom_engine,
@@ -832,7 +833,7 @@ async def _default_search_engine_selection(query: str | None = None) -> EngineSe
     for descriptor in catalog.values():
         if descriptor.name.lower() in exclude_auto:
             continue
-        if descriptor.name in CUSTOM_ENGINE_NAMES and descriptor.name != "baidu-direct":
+        if descriptor.name in CUSTOM_ENGINE_NAMES and descriptor.name not in AUTO_POOL_CUSTOM_ENGINES:
             # Other custom engines (e.g. slow browser-based quark) stay explicit-only.
             continue
         unique[descriptor.name] = descriptor
@@ -840,7 +841,7 @@ async def _default_search_engine_selection(query: str | None = None) -> EngineSe
         raise HTTPException(status_code=503, detail="No search engines are enabled in AgentSearch")
 
     if is_cjk:
-        selected = [unique[name] for name in ("baidu-direct", "bing") if name in unique]
+        selected = [unique[name] for name in ("baidu-direct", "shenma-direct", "bing") if name in unique]
         if not selected:
             selected = [
                 d for d in unique.values()

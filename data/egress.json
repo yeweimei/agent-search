@@ -1,0 +1,14 @@
+{
+  "enabled": false,
+  "proxy_url": "",
+  "username": "",
+  "password": "",
+  "no_proxy": "localhost,127.0.0.1,::1",
+  "channels": {
+    "search": true,
+    "api": true,
+    "browser": true,
+    "crawl": true
+  },
+  "updated_at": 1798360958.507479
+}

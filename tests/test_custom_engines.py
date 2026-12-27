@@ -39,6 +39,39 @@ BAIDU_FIXTURE = """
 """
 
 
+SHENMA_FIXTURE = """
+<html><head><title>广西 人工智能 政策-神马搜索</title></head><body>
+<div class="qk-card"><div class="qk-title"><div class="qk-title-content">
+  <a class="qk-link-wrapper" href="https://www.gxzf.gov.cn/a.html"><div class="qk-title-text"><em>广西</em>人工智能三年行动方案</div></a>
+</div></div>
+<div class="summary-section"><a class="qk-link-wrapper" href="https://www.gxzf.gov.cn/a.html"><div class="qk-paragraph">高水平建设<em>广西人工智能</em>实验室</div></a></div></div>
+<div class="qk-card"><div class="qk-title"><div class="qk-title-content">
+  <a class="qk-link-wrapper" href="https://m.sm.cn/s?q=other"><div class="qk-title-text">其他人还搜了</div></a>
+</div></div></div>
+<div class="qk-card"><div class="qk-title"><div class="qk-title-content">
+  <a class="qk-link-wrapper" href="https://www.gxzf.gov.cn/a.html"><div class="qk-title-text">重复结果</div></a>
+</div></div></div>
+<div class="qk-card"><div class="qk-title"><div class="qk-title-content">
+  <a class="qk-link-wrapper" href="http://bbstxq.liuzhou.gov.cn/wsbs/1.shtml"><div class="qk-title-text">柳州 <em>人工智能</em> 政策</div></a>
+</div></div><div class="qk-paragraph">柳州推进人工智能产业</div></div>
+<div class="qk-card"><div class="qk-title"><div class="qk-title-content"><div class="qk-title-text">无链接卡片</div></div></div></div>
+</body></html>
+"""
+
+
+def test_shenma_parse_html_extracts_cards(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ce, "is_safe_url", lambda url: True)
+    rows = ce.parse_shenma_html(SHENMA_FIXTURE, limit=10)
+    assert [r["url"] for r in rows] == [
+        "https://www.gxzf.gov.cn/a.html",
+        "http://bbstxq.liuzhou.gov.cn/wsbs/1.shtml",
+    ]
+    assert rows[0]["title"] == "广西人工智能三年行动方案"
+    assert rows[0]["content"] == "高水平建设广西人工智能实验室"
+    assert rows[0]["engines"] == ["shenma-direct"]
+    assert rows[1]["title"] == "柳州 人工智能 政策"
+
+
 def test_baidu_parse_html_extracts_real_mu_urls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ce, "is_safe_url", lambda url: True)
     rows = ce.parse_baidu_html(BAIDU_FIXTURE, limit=10)
@@ -150,6 +183,65 @@ def test_baidu_client_captcha_retry_then_cooldown(monkeypatch: pytest.MonkeyPatc
     assert rows and len(sessions) == 0
 
 
+def test_shenma_client_rate_limits_and_reuses_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ce, "is_safe_url", lambda url: True)
+    clock = _FakeClock()
+    sessions: list[_FakeSession] = []
+
+    def factory() -> _FakeSession:
+        s = _FakeSession([SHENMA_FIXTURE, SHENMA_FIXTURE])
+        sessions.append(s)
+        return s
+
+    client = ce.ShenmaDirectClient(
+        session_factory=factory, min_interval=2.0, clock=clock, sleep=clock.sleep
+    )
+    import asyncio
+
+    r1 = asyncio.run(client.search("广西 人工智能 政策", 5))
+    r2 = asyncio.run(client.search("广西 人工智能 政策", 5, page=2))
+    assert len(r1) == 2 and len(r2) == 2
+    assert len(sessions) == 1, "session should be reused between searches"
+    assert len(sessions[0].calls) == 2
+    assert sessions[0].calls[1][1].get("page") == "2"
+    assert clock.sleeps and max(clock.sleeps) >= 1.0
+
+
+def test_shenma_client_captcha_retry_then_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _FakeClock()
+    captcha_html = '<html><head><title>安全验证</title></head><body>verify</body></html>'
+    sessions = [
+        _FakeSession([captcha_html]),
+        _FakeSession([captcha_html]),
+        _FakeSession([SHENMA_FIXTURE]),
+    ]
+
+    def factory() -> _FakeSession:
+        return sessions.pop(0) if sessions else _FakeSession([SHENMA_FIXTURE])
+
+    client = ce.ShenmaDirectClient(
+        session_factory=factory,
+        min_interval=1.0,
+        cooldown_seconds=600.0,
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    import asyncio
+
+    with pytest.raises(ce.ShenmaCooldownError):
+        asyncio.run(client.search("广西 人工智能 政策", 5))
+    assert len(sessions) == 1, "two failed sessions consumed before entering cooldown"
+
+    with pytest.raises(ce.ShenmaCooldownError):
+        asyncio.run(client.search("广西 人工智能 政策", 5))
+    assert len(sessions) == 1
+
+    clock.now += 700.0
+    monkeypatch.setattr(ce, "is_safe_url", lambda url: True)
+    rows = asyncio.run(client.search("广西 人工智能 政策", 5))
+    assert rows and len(sessions) == 0
+
+
 def test_quark_navigation_and_extraction_rules(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.browser_search.is_safe_url", lambda url: True)
 
@@ -223,6 +315,7 @@ def test_custom_engines_registered_and_toggleable_in_admin(custom_api_env) -> No
     assert pub.status_code == 200
     pub_names = {e["name"]: e["enabled"] for e in pub.json()}
     assert pub_names.get("baidu-direct") is True
+    assert pub_names.get("shenma-direct") is True
     assert pub_names.get("quark") is True
 
     login = client.post(
@@ -248,6 +341,17 @@ def test_custom_engines_registered_and_toggleable_in_admin(custom_api_env) -> No
         "/web/api/engines", json={"engines": {"baidu-direct": True}}, headers=headers
     )
     assert reenable.status_code == 200, reenable.text
+
+    # shenma-direct is registered and resolves by its "sm" shortcut too.
+    sm_update = client.put(
+        "/web/api/engines", json={"engines": {"shenma-direct": False}}, headers=headers
+    )
+    assert sm_update.status_code == 200, sm_update.text
+    assert client.get("/search", params={"q": "x", "engines": "sm"}).status_code == 400
+    sm_reenable = client.put(
+        "/web/api/engines", json={"engines": {"shenma-direct": True}}, headers=headers
+    )
+    assert sm_reenable.status_code == 200, sm_reenable.text
 
 
 @pytest.mark.asyncio
@@ -281,11 +385,12 @@ async def test_query_searxng_custom_only_and_mixed_routing(monkeypatch: pytest.M
     assert remote_calls == []
 
     # Mixed: only SearXNG engines forwarded to remote SearXNG.
-    res2 = await main._query_searxng("test", count=5, engines="brave,baidu-direct,quark")
+    res2 = await main._query_searxng("test", count=5, engines="brave,baidu-direct,shenma-direct,quark")
     assert len(remote_calls) == 1
     assert remote_calls[0]["engines"] == "brave"
     urls = {r["url"] for r in res2.results}
-    assert "https://custom.example/baidu-direct" in urls and "https://custom.example/quark" in urls
+    assert "https://custom.example/baidu-direct" in urls and "https://custom.example/shenma-direct" in urls
+    assert "https://custom.example/quark" in urls
 
     # Default (no engines) never adds custom names.
     res3 = await main._query_searxng("test", count=5)
