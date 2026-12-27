@@ -17,10 +17,32 @@ DOMAIN_AUTHORITY = {
     'stackoverflow.com': 0.8,
     'docs.python.org': 0.8,
     'developer.mozilla.org': 0.8,
+    'gov.cn': 0.95,
+    'cctv.com': 0.85,
+    'xinhuanet.com': 0.85,
+    'people.com.cn': 0.85,
+    'weather.com.cn': 0.85,
     'medium.com': 0.5,
     'reddit.com': 0.4,
     'quora.com': 0.3,
 }
+
+_ASCII_WORD_RE = re.compile(r"[A-Za-z0-9_]+")
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+
+def _text_tokens(text: str) -> set[str]:
+    """Tokenize mixed text: ASCII words + CJK bigrams (and short whole phrases)."""
+    tokens = {m.group(0) for m in _ASCII_WORD_RE.finditer(text.casefold())}
+    for run in _CJK_RUN_RE.findall(text):
+        if len(run) == 1:
+            tokens.add(run)
+            continue
+        if len(run) <= 8:
+            tokens.add(run)
+        for i in range(len(run) - 1):
+            tokens.add(run[i:i + 2])
+    return tokens
 
 
 TRACKING_PARAMS = {
@@ -162,12 +184,13 @@ def deduplicate_with_scoring(raw_results: list[dict], *, query: str | None = Non
         positive_words.append(word)
     positive_query = ' '.join(positive_words)
     stop_words = {'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'for', 'on', 'with', 'is', 'are'}
-    query_terms = set(re.findall(r'[^\W_]+', positive_query.casefold())) - stop_words
+    query_terms = _text_tokens(positive_query) - stop_words
     documentation_intent = bool(query_terms & {'documentation', 'docs', 'manual'})
     if documentation_intent:
         query_terms -= {'documentation', 'docs', 'manual', 'official'}
     seen: dict[str, dict] = {}
-    
+    per_engine_counts: dict[str, int] = {}
+
     for i, r in enumerate(raw_results):
         url = clean_result_url(r.get("url", ""))
         if not url:
@@ -175,6 +198,9 @@ def deduplicate_with_scoring(raw_results: list[dict], *, query: str | None = Non
 
         norm = _normalize_url(url)
         engines = _normalize_engines(r.get("engines"))
+        primary_engine = engines[0] if engines else ""
+        local_pos = per_engine_counts.get(primary_engine, 0)
+        per_engine_counts[primary_engine] = local_pos + 1
 
         if norm in seen:
             existing = seen[norm]
@@ -186,15 +212,15 @@ def deduplicate_with_scoring(raw_results: list[dict], *, query: str | None = Non
             snippet = r.get("content", r.get("snippet", ""))
             if len(snippet) > len(existing["snippet"]):
                 existing["snippet"] = snippet
-            # Keep best position
-            existing["best_position"] = min(existing.get("best_position", i), i)
+            # Keep best per-engine position
+            existing["best_position"] = min(existing.get("best_position", local_pos), local_pos)
         else:
             seen[norm] = {
                 "title": r.get("title", ""),
                 "url": url,
                 "snippet": r.get("content", r.get("snippet", "")),
                 "engines": list(engines),
-                "best_position": i,
+                "best_position": local_pos,
             }
 
     # Calculate enhanced scores
@@ -221,10 +247,10 @@ def deduplicate_with_scoring(raw_results: list[dict], *, query: str | None = Non
         final_score = (engine_score * 0.4) + (domain_score * 0.3) + (position_score * 0.3)
         if query_terms:
             text = f"{item['title']} {unquote(item['url'])} {item['snippet']}"
-            result_terms = set(re.findall(r'[^\W_]+', text.casefold()))
+            result_terms = _text_tokens(text)
             coverage = len(query_terms & result_terms) / len(query_terms)
             if documentation_intent:
-                title_terms = set(re.findall(r'[^\W_]+', item['title'].casefold()))
+                title_terms = _text_tokens(item['title'])
                 title_coverage = len(query_terms & title_terms) / len(query_terms)
                 # A narrow lexical hostname signal, never an authenticity verdict.
                 # Only recognize simple suffixes; do not reward arbitrary subdomains.

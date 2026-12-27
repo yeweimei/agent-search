@@ -134,6 +134,8 @@ Because SearXNG is configured with `use_default_settings: true`, your live insta
 
 AgentSearch also provides two optional built-in engines that do not run inside SearXNG: `baidu-direct` (Baidu HTML fetched with `curl_cffi` TLS impersonation, cookie warmup, rate limiting and automatic CAPTCHA cooldown) and `quark` (Quark search rendered by the browser worker's `/search` endpoint). Both are listed in `/engines` and manageable in the admin engine tab, but are excluded from the unrequested default search pool. Opt in explicitly with `engines=baidu-direct`, `engines=quark`, or combine them with SearXNG engines such as `engines=bing,baidu-direct`. `baidu-direct` connects directly to Baidu (`trust_env=False`) and is intended for low-frequency queries; if Baidu serves a CAPTCHA page twice it pauses for `BAIDU_DIRECT_COOLDOWN` seconds and reports the reason in `meta.upstream_errors`.
 
+For relevance in direct/no-proxy deployments, once AgentSearch engine overrides exist the unrequested default pool is language-aware: CJK queries default to `baidu-direct` + `bing` (skipping noisy `yandex` on Chinese), while non-CJK queries default to the enabled SearXNG general engines (e.g. `bing` + `yandex`). Explicit `engines=` or strategy modes override this choice.
+
 Strategy modes can also use direct no-key providers for vertical search. These do not require paid search APIs: GitHub repository search, MDN search, Docker Hub search, PyPI package metadata, Wikipedia, Wikidata, Hacker News, arXiv, Crossref, OpenAlex, and Semantic Scholar are called directly when a mode selects them. SearXNG remains the broad-web provider for Google/Bing/Brave/DuckDuckGo-style engines, but Google, Startpage, Yahoo, and Reddit are best-effort explicit sources rather than defaults because they are commonly blocked or empty.
 
 ## Why not just use SearXNG directly?
@@ -634,6 +636,7 @@ Environment variables (set in `docker-compose.yml` or `.env`):
 | `BAIDU_DIRECT_TIMEOUT` | `8.0` | Per-request timeout (seconds) for Baidu direct HTTP calls |
 | `KILLCHAIN_PER_URL_TIMEOUT` | `15` | Hard wall-clock timeout (seconds) per URL across the whole extraction strategy chain |
 | `FETCH_ATTACH_TIMEOUT` | `20` | Max seconds `fetch=true` spends attaching content; partial extracted content is returned on timeout |
+| `CUSTOM_ENGINE_QUERY_TIMEOUT` | `18` | Max seconds an optional custom engine (e.g. `baidu-direct` rate-limit queue) may block a default/mixed query before falling back to the other engines |
 
 ## Limitations and security notes
 

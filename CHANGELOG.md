@@ -5,6 +5,16 @@ release. Use semantic version tags such as `v2.0.1`.
 
 ## Unreleased
 
+- Improved default-search relevance in direct/no-proxy mode: CJK queries now use
+  a language-aware default pool (`baidu-direct` leading with `bing` fallback,
+  excluding noisy `yandex` on Chinese), while non-CJK queries keep enabled
+  SearXNG general engines; custom-engine queries in the default pool are bounded
+  by `CUSTOM_ENGINE_QUERY_TIMEOUT` (default 18s) so rate-limit queues fall back
+  cleanly. Replaced whole-CJK-run exact token matching with CJK bigram + phrase
+  tokens in result scoring and fixed position scoring to use per-engine rank
+  instead of global concatenation index; added common Chinese official/news
+  domain authority entries.
+
 - Added a hard per-URL wall-clock timeout for extraction (`KILLCHAIN_PER_URL_TIMEOUT`,
   default 15s, applied across `read_url`, `read_batch`, and kill-chain batches) and
   an overall content-attachment budget for `fetch=true` (`FETCH_ATTACH_TIMEOUT`,

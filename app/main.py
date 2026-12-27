@@ -799,12 +799,14 @@ async def _resolve_engine_selection(
     )
 
 
-async def _default_search_engine_selection() -> EngineSelection | None:
-    """Apply AgentSearch engine disables to the default (no-mode/no-engine) search.
+async def _default_search_engine_selection(query: str | None = None) -> EngineSelection | None:
+    """Apply AgentSearch engine disables and query language to default search.
 
     When no overrides exist we keep the original behavior of letting SearXNG
     choose its default category engines. Once an engine is disabled, pass an
-    explicit filtered list so the disabled engine is not queried at all.
+    explicit filtered list so disabled engines are not queried. For CJK queries,
+    Baidu direct leads with Bing as fallback (Yandex and generic Sogou/Baidu
+    native adapters produce poor/noisy Chinese results on direct connections).
     """
     if not _disabled_engine_keys():
         return None
@@ -812,20 +814,33 @@ async def _default_search_engine_selection() -> EngineSelection | None:
         catalog = await _enabled_engine_catalog()
     except httpx.HTTPError:
         return None
+
+    is_cjk = bool(query and re.search(r"[\u4e00-\u9fff]", query))
     unique: dict[str, EngineDescriptor] = {}
     for descriptor in catalog.values():
-        if descriptor.name in CUSTOM_ENGINE_NAMES:
-            # Optional custom engines never join the unrequested default pool.
+        if descriptor.name in CUSTOM_ENGINE_NAMES and descriptor.name != "baidu-direct":
+            # Other custom engines (e.g. slow browser-based quark) stay explicit-only.
             continue
         unique[descriptor.name] = descriptor
     if not unique:
         raise HTTPException(status_code=503, detail="No search engines are enabled in AgentSearch")
-    preferred = [
-        descriptor
-        for descriptor in unique.values()
-        if {"general", "web"}.intersection(descriptor.categories)
-    ]
-    selected = preferred or list(unique.values())
+
+    if is_cjk:
+        selected = [unique[name] for name in ("baidu-direct", "bing") if name in unique]
+        if not selected:
+            selected = [
+                d for d in unique.values()
+                if d.name not in CUSTOM_ENGINE_NAMES and {"general", "web"}.intersection(d.categories)
+            ] or list(unique.values())
+    else:
+        non_custom = {k: d for k, d in unique.items() if d.name not in CUSTOM_ENGINE_NAMES}
+        pool = non_custom or unique
+        preferred = [
+            descriptor for descriptor in pool.values()
+            if {"general", "web"}.intersection(descriptor.categories)
+        ]
+        selected = preferred or list(pool.values())
+
     return EngineSelection(
         value=",".join(descriptor.name for descriptor in selected),
         engines=selected,
@@ -905,7 +920,7 @@ async def _query_searxng(
         # Ensure secondary endpoints (deep_search, policy_search, etc.) also
         # respect AgentSearch engine disables rather than hitting all native
         # SearXNG default-category engines.
-        default_selection = await _default_search_engine_selection()
+        default_selection = await _default_search_engine_selection(query=query)
         if default_selection is not None:
             engines = default_selection.value
     custom_names, remaining = _split_custom_engine_param(engines)
@@ -915,7 +930,23 @@ async def _query_searxng(
         )
 
     async def _custom_part(name: str) -> SearxngQueryResponse:
-        outcome = await query_custom_engine(name, query, count * 2)
+        try:
+            timeout_s = float(os.getenv("CUSTOM_ENGINE_QUERY_TIMEOUT", "18"))
+        except (TypeError, ValueError):
+            timeout_s = 18.0
+        timeout_s = min(max(timeout_s, 3.0), 60.0)
+        try:
+            outcome = await asyncio.wait_for(
+                query_custom_engine(name, query, count * 2),
+                timeout=timeout_s,
+            )
+        except asyncio.TimeoutError:
+            return SearxngQueryResponse(
+                results=[],
+                upstream_status="error",
+                upstream_errors=[f"{name}: timed out after {timeout_s:.0f}s"],
+                unresponsive_engines=[name],
+            )
         if outcome.error:
             reason = outcome.error if outcome.error.startswith(name) else f"{name}: {outcome.error}"
             return SearxngQueryResponse(
@@ -1170,7 +1201,7 @@ async def _search_strategy_impl(
         if normalized_mode == "general" and engine_selection is not None:
             # Merge remaining enabled general engines (e.g. yandex) into the first
             # pack so disabled duckduckgo/brave do not force a narrow fallback chain.
-            default_general = await _default_search_engine_selection()
+            default_general = await _default_search_engine_selection(query=q)
             if default_general is not None:
                 merged_names = list(dict.fromkeys(
                     engine_selection.value.split(",") + [d.name for d in default_general.engines]
@@ -1373,7 +1404,7 @@ async def search(
 
     engine_selection = await _resolve_engine_selection(engines)
     if not engines and engine_selection is None:
-        engine_selection = await _default_search_engine_selection()
+        engine_selection = await _default_search_engine_selection(query=q)
     resolved_engines = engine_selection.value if engine_selection else ""
     cache_domain = domain or ""
     cache_exclude_domains = exclude_domains or ""
@@ -1924,7 +1955,7 @@ async def news(
         else:
             # All dedicated news engines disabled: query enabled general pool
             # directly in one pass (avoids probing disabled news engines first).
-            default_direct = await _default_search_engine_selection()
+            default_direct = await _default_search_engine_selection(query=q)
             if default_direct is not None:
                 news_engines = default_direct.value
 
@@ -1944,7 +1975,7 @@ async def news(
     # regions) or yield nothing, fall back to the enabled general pool rather
     # than returning a hard 503 to the caller.
     if not upstream.results and not engines:
-        default_general = await _default_search_engine_selection()
+        default_general = await _default_search_engine_selection(query=q)
         fallback_engines = default_general.value if default_general is not None else None
         if news_engines and fallback_engines == news_engines:
             fallback_engines = None  # Already queried (or default empty).
